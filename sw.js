@@ -1,4 +1,4 @@
-const CACHE_NAME = 'staff-pendidik-fase1-v12';
+const CACHE_NAME = 'staff-pendidik-fase1-v13';
 const STATIC_ASSETS = [
   './',
   './index.html',
@@ -35,7 +35,11 @@ self.addEventListener('fetch', (event) => {
   if (req.method !== 'GET') return;
 
   const url = new URL(req.url);
-  if (url.hostname.includes('script.google.com') || url.hostname.includes('googleusercontent.com')) {
+  if (
+    url.hostname.includes('script.google.com') ||
+    url.hostname.includes('googleusercontent.com') ||
+    url.hostname.includes('supabase.co')
+  ) {
     return;
   }
 
