@@ -4,6 +4,11 @@ window.SP_API = {
     const fromConfig = (window.APP_CONFIG && window.APP_CONFIG.API_URL) ? window.APP_CONFIG.API_URL : '';
     return (fromStorage || fromConfig).trim();
   },
+  getAnonKey() {
+    const fromStorage = localStorage.getItem('SP_ANON_KEY') || '';
+    const fromConfig = (window.APP_CONFIG && window.APP_CONFIG.SUPABASE_ANON_KEY) ? window.APP_CONFIG.SUPABASE_ANON_KEY : '';
+    return (fromStorage || fromConfig).trim();
+  },
   getToken() {
     return sessionStorage.getItem('SP_SESSION_TOKEN') || '';
   },
@@ -13,19 +18,29 @@ window.SP_API = {
   },
   async call(action, payload = {}) {
     const baseUrl = this.getBaseUrl();
-    if (!baseUrl || baseUrl.includes('REPLACE_WITH_DEPLOYMENT_ID')) {
-      throw new Error('URL Web App Google Apps Script belum diatur. Buka Pengaturan Endpoint di halaman login.');
+    if (!baseUrl || baseUrl.includes('REPLACE_WITH_DEPLOYMENT_ID') || baseUrl.includes('<PROJECT_REF>')) {
+      throw new Error('URL Edge Function Supabase belum diatur. Buka Pengaturan Endpoint di halaman login.');
     }
+    const isSupabase = baseUrl.includes('.supabase.co/functions/');
+    const anonKey = this.getAnonKey();
+    const headers = isSupabase
+      ? {
+          'Content-Type': 'application/json',
+          ...(anonKey && !anonKey.includes('REPLACE_WITH_')
+            ? { apikey: anonKey, Authorization: `Bearer ${anonKey}` }
+            : {})
+        }
+      : { 'Content-Type': 'text/plain;charset=utf-8' };
+
     const body = JSON.stringify({
       action,
       token: this.getToken(),
       payload
     });
 
-    // Menggunakan text/plain agar terhindar dari CORS preflight issue pada Apps Script Web App
     const res = await fetch(baseUrl, {
       method: 'POST',
-      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      headers,
       body
     });
 
