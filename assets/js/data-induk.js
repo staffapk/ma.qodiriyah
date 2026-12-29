@@ -80,6 +80,17 @@
         enrollClassId: '',
         enrollSearch: '',
         selectedStudentIds: new Set(),
+        subjects: [],
+        teachingAssignments: [],
+        editingSubjectId: '',
+        editingAssignmentId: '',
+        filterTaAyId: '',
+        filterTaClassId: '',
+        filterTaTeacherId: '',
+        copyFromAyId: '',
+        copyToAyId: '',
+        copyPreview: null,
+        copyLoading: false,
         notice: null,
         loading: true,
         error: ''
@@ -144,6 +155,8 @@
               <button type="button" class="tab-btn ${state.activeTab === 'kelas' ? 'active' : ''}" data-di-tab="kelas">Kelas</button>
               <button type="button" class="tab-btn ${state.activeTab === 'siswa' ? 'active' : ''}" data-di-tab="siswa">Siswa</button>
               ${isServer ? `<button type="button" class="tab-btn ${state.activeTab === 'penempatan' ? 'active' : ''}" data-di-tab="penempatan">Penempatan Kelas</button>` : ''}
+              ${isServer ? `<button type="button" class="tab-btn ${state.activeTab === 'mapel' ? 'active' : ''}" data-di-tab="mapel">Mata Pelajaran</button>` : ''}
+              <button type="button" class="tab-btn ${state.activeTab === 'mengajar' ? 'active' : ''}" data-di-tab="mengajar">Pembagian Mengajar</button>
             </div>
 
             <div id="diNoticeArea">
@@ -177,6 +190,8 @@
         if (state.activeTab === 'kelas') return renderClassesTab();
         if (state.activeTab === 'siswa') return renderStudentsTab();
         if (state.activeTab === 'penempatan' && isServer) return renderEnrollmentTab();
+        if (state.activeTab === 'mapel' && isServer) return renderSubjectsTab();
+        if (state.activeTab === 'mengajar') return renderTeachingAssignmentsTab();
         return renderAcademicYearsTab();
       }
 
@@ -608,6 +623,289 @@
         `;
       }
 
+
+      function renderSubjectsTab() {
+        const editing = state.subjects.find(s => s.subject_id === state.editingSubjectId) || null;
+        const rowsHtml = state.subjects.length
+          ? state.subjects.map(s => `
+              <tr>
+                <td><strong>${esc(s.kode)}</strong></td>
+                <td>${esc(s.nama)}</td>
+                <td>${s.is_active ? '<span class="badge">Aktif</span>' : '<span class="badge badge-off">Nonaktif</span>'}</td>
+                <td>
+                  <button type="button" class="btn btn-outline btn-sm" data-edit-subject="${esc(s.subject_id)}">Ubah</button>
+                  <button type="button" class="btn btn-outline btn-sm" data-toggle-subject="${esc(s.subject_id)}" data-active="${s.is_active ? '0' : '1'}">${s.is_active ? 'Nonaktifkan' : 'Aktifkan'}</button>
+                </td>
+              </tr>
+            `).join('')
+          : `<tr><td colspan="4">${renderStateBox('empty', 'Belum ada mata pelajaran', 'Tambahkan mata pelajaran pada formulir di atas.')}</td></tr>`;
+
+        return `
+          <form id="diSubjectForm" class="card" style="background:#f8fafc;margin-bottom:16px;">
+            <h4 style="margin:0 0 12px;">${editing ? 'Ubah Mata Pelajaran' : 'Tambah Mata Pelajaran'}</h4>
+            <input type="hidden" name="subject_id" value="${esc(editing ? editing.subject_id : '')}" />
+            <div class="form-grid">
+              <div>
+                <label for="diSubjectKode">Kode Mapel</label>
+                <input id="diSubjectKode" name="kode" type="text" required placeholder="Contoh: MTK" value="${esc(editing ? editing.kode : '')}" />
+              </div>
+              <div>
+                <label for="diSubjectNama">Nama Mata Pelajaran</label>
+                <input id="diSubjectNama" name="nama" type="text" required placeholder="Contoh: Matematika" value="${esc(editing ? editing.nama : '')}" />
+              </div>
+              <div>
+                <label for="diSubjectActive">Status</label>
+                <select id="diSubjectActive" name="is_active">
+                  <option value="true" ${!editing || editing.is_active ? 'selected' : ''}>Aktif</option>
+                  <option value="false" ${editing && !editing.is_active ? 'selected' : ''}>Nonaktif</option>
+                </select>
+              </div>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;">
+              <button type="submit" class="btn btn-primary" id="diSubjectSubmitBtn">${editing ? 'Simpan Perubahan' : 'Simpan Mapel'}</button>
+              ${editing ? '<button type="button" class="btn btn-outline" id="diSubjectCancelBtn">Batal</button>' : ''}
+            </div>
+          </form>
+
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Kode</th>
+                  <th>Nama Mata Pelajaran</th>
+                  <th>Status</th>
+                  <th>Aksi</th>
+                </tr>
+              </thead>
+              <tbody>${rowsHtml}</tbody>
+            </table>
+          </div>
+        `;
+      }
+
+      function renderTeachingAssignmentsTab() {
+        const editing = state.teachingAssignments.find(a => a.assignment_id === state.editingAssignmentId) || null;
+        const ayOptions = state.academicYears.map(y => {
+          const label = `${y.nama} - Sem ${y.semester}${y.is_active ? ' (Aktif)' : ''}`;
+          return { id: y.academic_year_id, nama: y.nama, label };
+        });
+
+        const selectedAyId = editing
+          ? editing.academic_year_id
+          : (state.filterTaAyId || (state.academicYears.find(y => y.is_active)?.academic_year_id || (ayOptions[0]?.id || '')));
+        const selectedAyObj = state.academicYears.find(y => y.academic_year_id === selectedAyId) || null;
+
+        const filteredTa = state.teachingAssignments.filter(a => {
+          if (state.filterTaAyId && String(a.academic_year_id) !== state.filterTaAyId) return false;
+          if (state.filterTaClassId && String(a.class_id) !== state.filterTaClassId) return false;
+          if (state.filterTaTeacherId && String(a.teacher_user_id) !== state.filterTaTeacherId) return false;
+          return true;
+        });
+
+        // Hitung total jam per guru (hanya aktif)
+        const jamByTeacher = new Map();
+        for (const a of filteredTa) {
+          if (!a.is_active) continue;
+          const tid = String(a.teacher_user_id);
+          const cur = jamByTeacher.get(tid) || { name: a.teacher_name || a.teacher_username || tid, jam: 0, mapelCount: 0 };
+          cur.jam += (a.jam_per_minggu !== null && a.jam_per_minggu !== undefined && a.jam_per_minggu !== '') ? (Number(a.jam_per_minggu) || 0) : 0;
+          cur.mapelCount += 1;
+          jamByTeacher.set(tid, cur);
+        }
+        const rekapJamHtml = jamByTeacher.size
+          ? Array.from(jamByTeacher.values()).map(g => `
+              <div class="dist-item">
+                <div class="dist-head">
+                  <span>${esc(g.name)}</span>
+                  <span class="dist-count">${esc(g.jam)} JP</span>
+                </div>
+                <div class="muted" style="font-size:12px;">${esc(g.mapelCount)} penugasan aktif</div>
+              </div>
+            `).join('')
+          : '<div class="muted">Belum ada data jam mengajar aktif pada filter ini.</div>';
+
+        const rowsHtml = filteredTa.length
+          ? filteredTa.map(a => `
+              <tr>
+                <td><strong>${esc(a.nama_tahun_ajaran)}</strong><div class="muted">Sem ${esc(a.semester)}</div></td>
+                <td><strong>${esc(a.nama_kelas)}</strong><div class="muted">${esc(a.tingkat)}</div></td>
+                <td><strong>${esc(a.subject_nama)}</strong><div class="muted">${esc(a.subject_kode)}</div></td>
+                <td>${esc(a.teacher_name || a.teacher_username)}</td>
+                <td>${esc(a.jam_per_minggu !== null && a.jam_per_minggu !== undefined ? a.jam_per_minggu + ' JP' : '-')}</td>
+                <td>${a.is_active ? '<span class="badge">Aktif</span>' : '<span class="badge badge-off">Nonaktif</span>'}</td>
+                ${isServer ? `
+                  <td>
+                    <button type="button" class="btn btn-outline btn-sm" data-edit-ta="${esc(a.assignment_id)}">Ubah</button>
+                    <button type="button" class="btn btn-outline btn-sm" data-toggle-ta="${esc(a.assignment_id)}" data-active="${a.is_active ? '0' : '1'}">${a.is_active ? 'Nonaktifkan' : 'Aktifkan'}</button>
+                  </td>
+                ` : ''}
+              </tr>
+            `).join('')
+          : `<tr><td colspan="${isServer ? 7 : 6}">${renderStateBox('empty', 'Belum ada pembagian mengajar', 'Tidak ada data yang sesuai filter.')}</td></tr>`;
+
+        const classesForForm = state.classes.filter(c => {
+          if (!c.is_active && !(editing && editing.class_id === c.class_id)) return false;
+          if (!selectedAyObj) return true;
+          return String(c.nama_tahun_ajaran) === String(selectedAyObj.nama);
+        });
+
+        const subjectsForForm = state.subjects.filter(s => s.is_active || (editing && editing.subject_id === s.subject_id));
+        const teachersForForm = state.staffList.filter(u => u.is_active !== false || (editing && editing.teacher_user_id === u.user_id));
+
+        const copyPreviewHtml = state.copyPreview ? `
+          <div class="card" style="background:#fff;margin-top:12px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
+              <strong>Pratinjau Salin: ${esc(state.copyPreview.total_copied)} akan disalin, ${esc(state.copyPreview.total_skipped)} dilewati</strong>
+              ${state.copyPreview.total_copied > 0 && state.copyPreview.preview
+                ? `<button type="button" class="btn btn-teal btn-sm" id="diCopyConfirmBtn">Konfirmasi Salin Sekarang</button>`
+                : ''}
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Kelas</th><th>Mapel</th><th>Guru</th><th>Jam</th><th>Status</th></tr></thead>
+                <tbody>
+                  ${(state.copyPreview.items || []).map(it => `
+                    <tr>
+                      <td>${esc(it.nama_kelas)}</td>
+                      <td>${esc(it.subject_nama)}</td>
+                      <td>${esc(it.teacher_name)}</td>
+                      <td>${esc(it.jam_per_minggu ?? '-')}</td>
+                      <td><span class="badge ${it.status === 'akan_disalin' || it.status === 'disalin' ? '' : 'badge-warn'}">${esc(it.status)}</span></td>
+                    </tr>
+                  `).join('')}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        ` : '';
+
+        const formHtml = isServer ? `
+          <form id="diTaForm" class="card" style="background:#f8fafc;margin-bottom:16px;">
+            <h4 style="margin:0 0 12px;">${editing ? 'Ubah Pembagian Mengajar' : 'Tambah Pembagian Mengajar'}</h4>
+            <input type="hidden" name="assignment_id" value="${esc(editing ? editing.assignment_id : '')}" />
+            <div class="form-grid">
+              <div>
+                <label for="diTaAy">Semester (Tahun Ajaran)</label>
+                <select id="diTaAy" name="academic_year_id" required>
+                  <option value="">-- Pilih Semester --</option>
+                  ${ayOptions.map(o => `<option value="${esc(o.id)}" ${selectedAyId === o.id ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}
+                </select>
+              </div>
+              <div>
+                <label for="diTaClass">Kelas</label>
+                <select id="diTaClass" name="class_id" required>
+                  <option value="">-- Pilih Kelas --</option>
+                  ${classesForForm.map(c => `<option value="${esc(c.class_id)}" ${editing && editing.class_id === c.class_id ? 'selected' : ''}>${esc(c.nama_kelas)} (${esc(c.nama_tahun_ajaran)})</option>`).join('')}
+                </select>
+              </div>
+              <div>
+                <label for="diTaSubject">Mata Pelajaran</label>
+                <select id="diTaSubject" name="subject_id" required>
+                  <option value="">-- Pilih Mapel --</option>
+                  ${subjectsForForm.map(s => `<option value="${esc(s.subject_id)}" ${editing && editing.subject_id === s.subject_id ? 'selected' : ''}>${esc(s.nama)} (${esc(s.kode)})</option>`).join('')}
+                </select>
+              </div>
+              <div>
+                <label for="diTaTeacher">Guru</label>
+                <select id="diTaTeacher" name="teacher_user_id" required>
+                  <option value="">-- Pilih Guru --</option>
+                  ${teachersForForm.map(u => `<option value="${esc(u.user_id)}" ${editing && editing.teacher_user_id === u.user_id ? 'selected' : ''}>${esc(u.full_name || u.username)} (@${esc(u.username)})</option>`).join('')}
+                </select>
+              </div>
+              <div>
+                <label for="diTaJam">Jam / Minggu (boleh kosong)</label>
+                <input id="diTaJam" name="jam_per_minggu" type="number" min="0" max="100" placeholder="Contoh: 4" value="${esc(editing && editing.jam_per_minggu !== null && editing.jam_per_minggu !== undefined ? editing.jam_per_minggu : '')}" />
+              </div>
+              <div>
+                <label for="diTaActive">Status</label>
+                <select id="diTaActive" name="is_active">
+                  <option value="true" ${!editing || editing.is_active ? 'selected' : ''}>Aktif</option>
+                  <option value="false" ${editing && !editing.is_active ? 'selected' : ''}>Nonaktif</option>
+                </select>
+              </div>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;">
+              <button type="submit" class="btn btn-primary" id="diTaSubmitBtn">${editing ? 'Simpan Perubahan' : 'Simpan Pembagian'}</button>
+              ${editing ? '<button type="button" class="btn btn-outline" id="diTaCancelBtn">Batal</button>' : ''}
+            </div>
+          </form>
+
+          <div class="card" style="background:#f8fafc;margin-bottom:16px;">
+            <h4 style="margin:0 0 8px;">Salin dari Semester Lain</h4>
+            <div class="muted" style="margin-bottom:10px;">Menyalin pembagian mengajar aktif tanpa menimpa data yang sudah ada di semester tujuan.</div>
+            <div class="form-grid">
+              <div>
+                <label for="diCopyFrom">Semester Asal</label>
+                <select id="diCopyFrom">
+                  <option value="">-- Pilih Semester Asal --</option>
+                  ${ayOptions.map(o => `<option value="${esc(o.id)}" ${state.copyFromAyId === o.id ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}
+                </select>
+              </div>
+              <div>
+                <label for="diCopyTo">Semester Tujuan</label>
+                <select id="diCopyTo">
+                  <option value="">-- Pilih Semester Tujuan --</option>
+                  ${ayOptions.map(o => `<option value="${esc(o.id)}" ${state.copyToAyId === o.id ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}
+                </select>
+              </div>
+            </div>
+            <div style="margin-top:10px;">
+              <button type="button" class="btn btn-outline" id="diCopyPreviewBtn" ${state.copyLoading ? 'disabled' : ''}>Pratinjau Salin</button>
+            </div>
+            ${copyPreviewHtml}
+          </div>
+        ` : '';
+
+        return `
+          ${formHtml}
+          <div class="form-grid" style="margin-bottom:12px;">
+            <div>
+              <label for="diFilterTaAy">Filter Semester</label>
+              <select id="diFilterTaAy">
+                <option value="">Semua Semester</option>
+                ${ayOptions.map(o => `<option value="${esc(o.id)}" ${state.filterTaAyId === o.id ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}
+              </select>
+            </div>
+            <div>
+              <label for="diFilterTaClass">Filter Kelas</label>
+              <select id="diFilterTaClass">
+                <option value="">Semua Kelas</option>
+                ${state.classes.map(c => `<option value="${esc(c.class_id)}" ${state.filterTaClassId === c.class_id ? 'selected' : ''}>${esc(c.nama_kelas)} (${esc(c.nama_tahun_ajaran)})</option>`).join('')}
+              </select>
+            </div>
+            ${isServer ? `
+              <div>
+                <label for="diFilterTaTeacher">Filter Guru</label>
+                <select id="diFilterTaTeacher">
+                  <option value="">Semua Guru</option>
+                  ${state.staffList.map(u => `<option value="${esc(u.user_id)}" ${state.filterTaTeacherId === u.user_id ? 'selected' : ''}>${esc(u.full_name || u.username)}</option>`).join('')}
+                </select>
+              </div>
+            ` : ''}
+          </div>
+
+          <h4 style="margin:0 0 8px;">Total Jam per Guru</h4>
+          <div class="dist-grid" style="margin-bottom:16px;">${rekapJamHtml}</div>
+
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Semester</th>
+                  <th>Kelas</th>
+                  <th>Mata Pelajaran</th>
+                  <th>Guru</th>
+                  <th>Jam</th>
+                  <th>Status</th>
+                  ${isServer ? '<th>Aksi</th>' : ''}
+                </tr>
+              </thead>
+              <tbody>${rowsHtml}</tbody>
+            </table>
+          </div>
+        `;
+      }
+
       async function fetchAllData() {
         state.loading = true;
         state.error = '';
@@ -618,7 +916,9 @@
             callApi('list_academic_years', {}),
             callApi('list_classes', {}),
             callApi('list_students', {}),
-            callApi('list_enrollments', {})
+            callApi('list_enrollments', {}),
+            callApi('list_subjects', {}),
+            callApi('list_teaching_assignments', {})
           ];
           if (isServer) {
             requests.push(callApi('list_staff', {}));
@@ -629,7 +929,9 @@
           state.classes = Array.isArray(results[1]) ? results[1] : [];
           state.students = Array.isArray(results[2]) ? results[2] : [];
           state.enrollments = Array.isArray(results[3]) ? results[3] : [];
-          state.staffList = isServer && Array.isArray(results[4]) ? results[4] : [];
+          state.subjects = Array.isArray(results[4]) ? results[4] : [];
+          state.teachingAssignments = Array.isArray(results[5]) ? results[5] : [];
+          state.staffList = isServer && Array.isArray(results[6]) ? results[6] : [];
 
           if (!state.enrollYear) {
             const activeY = state.academicYears.find(y => !!y.is_active);
@@ -936,7 +1238,189 @@
         }
       }
 
-      await fetchAllData();
+
+        // Mata Pelajaran (SERVER)
+        const subjectForm = container.querySelector('#diSubjectForm');
+        if (subjectForm) {
+          subjectForm.addEventListener('submit', async (ev) => {
+            ev.preventDefault();
+            const btn = subjectForm.querySelector('#diSubjectSubmitBtn');
+            if (btn) btn.disabled = true;
+            try {
+              const fd = new FormData(subjectForm);
+              await callApi('save_subject', {
+                subject_id: String(fd.get('subject_id') || '').trim() || null,
+                kode: String(fd.get('kode') || '').trim(),
+                nama: String(fd.get('nama') || '').trim(),
+                is_active: String(fd.get('is_active') || 'true') === 'true'
+              });
+              state.editingSubjectId = '';
+              setNotice('ok', 'Mata pelajaran berhasil disimpan.');
+              await fetchAllData();
+            } catch (err) {
+              showError((err && err.message) ? err.message : 'Gagal menyimpan mata pelajaran.', ev.target);
+            }
+          });
+        }
+        const subjectCancelBtn = container.querySelector('#diSubjectCancelBtn');
+        if (subjectCancelBtn) {
+          subjectCancelBtn.addEventListener('click', () => {
+            state.editingSubjectId = '';
+            renderShell();
+          });
+        }
+        container.querySelectorAll('[data-edit-subject]').forEach(btn => {
+          btn.addEventListener('click', () => {
+            state.editingSubjectId = btn.getAttribute('data-edit-subject') || '';
+            setNotice(null, '');
+            renderShell();
+          });
+        });
+        container.querySelectorAll('[data-toggle-subject]').forEach(btn => {
+          btn.addEventListener('click', async () => {
+            const sid = btn.getAttribute('data-toggle-subject');
+            const s = state.subjects.find(x => x.subject_id === sid);
+            if (!s) return;
+            btn.disabled = true;
+            try {
+              await callApi('save_subject', {
+                subject_id: s.subject_id,
+                kode: s.kode,
+                nama: s.nama,
+                is_active: btn.getAttribute('data-active') === '1'
+              });
+              setNotice('ok', 'Status mata pelajaran diperbarui.');
+              await fetchAllData();
+            } catch (err) {
+              btn.disabled = false;
+              setNotice('err', (err && err.message) ? err.message : 'Gagal mengubah status mapel.');
+              renderShell();
+            }
+          });
+        });
+
+        // Pembagian Mengajar
+        const filterTaAy = container.querySelector('#diFilterTaAy');
+        if (filterTaAy) filterTaAy.addEventListener('change', () => { state.filterTaAyId = filterTaAy.value; renderShell(); });
+        const filterTaClass = container.querySelector('#diFilterTaClass');
+        if (filterTaClass) filterTaClass.addEventListener('change', () => { state.filterTaClassId = filterTaClass.value; renderShell(); });
+        const filterTaTeacher = container.querySelector('#diFilterTaTeacher');
+        if (filterTaTeacher) filterTaTeacher.addEventListener('change', () => { state.filterTaTeacherId = filterTaTeacher.value; renderShell(); });
+
+        const taForm = container.querySelector('#diTaForm');
+        if (taForm) {
+          taForm.addEventListener('submit', async (ev) => {
+            ev.preventDefault();
+            const btn = taForm.querySelector('#diTaSubmitBtn');
+            if (btn) btn.disabled = true;
+            try {
+              const fd = new FormData(taForm);
+              const jamStr = String(fd.get('jam_per_minggu') ?? '').trim();
+              await callApi('save_teaching_assignment', {
+                assignment_id: String(fd.get('assignment_id') || '').trim() || null,
+                academic_year_id: String(fd.get('academic_year_id') || '').trim(),
+                class_id: String(fd.get('class_id') || '').trim(),
+                subject_id: String(fd.get('subject_id') || '').trim(),
+                teacher_user_id: String(fd.get('teacher_user_id') || '').trim(),
+                jam_per_minggu: jamStr === '' ? null : Number(jamStr),
+                is_active: String(fd.get('is_active') || 'true') === 'true'
+              });
+              state.editingAssignmentId = '';
+              setNotice('ok', 'Pembagian mengajar berhasil disimpan.');
+              await fetchAllData();
+            } catch (err) {
+              showError((err && err.message) ? err.message : 'Gagal menyimpan pembagian mengajar.', ev.target);
+            }
+          });
+        }
+        const taCancelBtn = container.querySelector('#diTaCancelBtn');
+        if (taCancelBtn) taCancelBtn.addEventListener('click', () => { state.editingAssignmentId = ''; renderShell(); });
+        container.querySelectorAll('[data-edit-ta]').forEach(btn => {
+          btn.addEventListener('click', () => {
+            state.editingAssignmentId = btn.getAttribute('data-edit-ta') || '';
+            setNotice(null, '');
+            renderShell();
+          });
+        });
+        container.querySelectorAll('[data-toggle-ta]').forEach(btn => {
+          btn.addEventListener('click', async () => {
+            const aid = btn.getAttribute('data-toggle-ta');
+            const a = state.teachingAssignments.find(x => x.assignment_id === aid);
+            if (!a) return;
+            btn.disabled = true;
+            try {
+              await callApi('save_teaching_assignment', {
+                assignment_id: a.assignment_id,
+                academic_year_id: a.academic_year_id,
+                class_id: a.class_id,
+                subject_id: a.subject_id,
+                teacher_user_id: a.teacher_user_id,
+                jam_per_minggu: a.jam_per_minggu,
+                is_active: btn.getAttribute('data-active') === '1'
+              });
+              setNotice('ok', 'Status pembagian mengajar diperbarui.');
+              await fetchAllData();
+            } catch (err) {
+              btn.disabled = false;
+              setNotice('err', (err && err.message) ? err.message : 'Gagal mengubah status.');
+              renderShell();
+            }
+          });
+        });
+
+        const copyFrom = container.querySelector('#diCopyFrom');
+        if (copyFrom) copyFrom.addEventListener('change', () => { state.copyFromAyId = copyFrom.value; state.copyPreview = null; });
+        const copyTo = container.querySelector('#diCopyTo');
+        if (copyTo) copyTo.addEventListener('change', () => { state.copyToAyId = copyTo.value; state.copyPreview = null; });
+
+        const copyPreviewBtn = container.querySelector('#diCopyPreviewBtn');
+        if (copyPreviewBtn) {
+          copyPreviewBtn.addEventListener('click', async () => {
+            if (!state.copyFromAyId || !state.copyToAyId) {
+              setNotice('err', 'Pilih semester asal dan semester tujuan terlebih dahulu.');
+              renderShell();
+              return;
+            }
+            state.copyLoading = true;
+            setNotice(null, '');
+            renderShell();
+            try {
+              state.copyPreview = await callApi('copy_teaching_assignments', {
+                from_academic_year_id: state.copyFromAyId,
+                to_academic_year_id: state.copyToAyId,
+                preview: true
+              });
+            } catch (err) {
+              setNotice('err', (err && err.message) ? err.message : 'Gagal membuat pratinjau.');
+            } finally {
+              state.copyLoading = false;
+            }
+            renderShell();
+          });
+        }
+
+        const copyConfirmBtn = container.querySelector('#diCopyConfirmBtn');
+        if (copyConfirmBtn) {
+          copyConfirmBtn.addEventListener('click', async () => {
+            copyConfirmBtn.disabled = true;
+            try {
+              const res = await callApi('copy_teaching_assignments', {
+                from_academic_year_id: state.copyFromAyId,
+                to_academic_year_id: state.copyToAyId,
+                preview: false
+              });
+              state.copyPreview = null;
+              setNotice('ok', `Berhasil menyalin ${res.total_copied || 0} pembagian mengajar (${res.total_skipped || 0} dilewati).`);
+              await fetchAllData();
+            } catch (err) {
+              copyConfirmBtn.disabled = false;
+              setNotice('err', (err && err.message) ? err.message : 'Gagal menyalin pembagian mengajar.');
+              renderShell();
+            }
+          });
+        }
+
+        await fetchAllData();
     }
   };
 })();

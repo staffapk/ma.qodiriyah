@@ -191,6 +191,7 @@
       pages.push({ id: 'audit', label: 'Audit Log' });
     }
     if (isServer || hasRole('WALI_KELAS')) pages.push({ id: 'data-induk', label: 'Data Induk' });
+    if (hasRole('GURU_MAPEL')) pages.push({ id: 'kelas-saya', label: 'Kelas Saya' });
     pages.push({ id: 'permissions', label: 'Matriks Izin' });
     pages.push({ id: 'profile', label: 'Profil' });
     return pages;
@@ -257,6 +258,7 @@
     if (pageId === 'audit') await loadAudit();
     if (pageId === 'profile') fillProfileForm();
     if (pageId === 'data-induk' && window.SP_DATA_INDUK) await window.SP_DATA_INDUK.load($('page-data-induk'), state.session);
+    if (pageId === 'kelas-saya' && window.SP_KELAS_SAYA) await window.SP_KELAS_SAYA.load($('page-kelas-saya'), state.session);
   }
 
   function updateHeaderInstitution() {
