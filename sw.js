@@ -1,4 +1,4 @@
-const CACHE_NAME = 'staff-pendidik-fase1-v15';
+const CACHE_NAME = 'staff-pendidik-fase1-v16';
 const STATIC_ASSETS = [
   './',
   './index.html',
@@ -8,6 +8,7 @@ const STATIC_ASSETS = [
   './assets/js/roles.js',
   './assets/js/api.js',
   './assets/js/app.js',
+  './assets/js/data-induk.js',
   './assets/icons/icon-192.png',
   './assets/icons/icon-512.png',
   './assets/icons/icon-maskable-192.png',
