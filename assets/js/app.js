@@ -190,6 +190,7 @@
       pages.push({ id: 'settings', label: 'Pengaturan' });
       pages.push({ id: 'audit', label: 'Audit Log' });
     }
+    if (isServer || hasRole('WALI_KELAS')) pages.push({ id: 'data-induk', label: 'Data Induk' });
     pages.push({ id: 'permissions', label: 'Matriks Izin' });
     pages.push({ id: 'profile', label: 'Profil' });
     return pages;
@@ -255,6 +256,7 @@
     if (pageId === 'settings') await loadSettings();
     if (pageId === 'audit') await loadAudit();
     if (pageId === 'profile') fillProfileForm();
+    if (pageId === 'data-induk' && window.SP_DATA_INDUK) await window.SP_DATA_INDUK.load($('page-data-induk'), state.session);
   }
 
   function updateHeaderInstitution() {
