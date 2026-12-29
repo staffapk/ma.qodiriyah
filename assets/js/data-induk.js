@@ -62,6 +62,26 @@
         return;
       }
 
+      // Guard defensif: cegah submit GET bawaan HTML untuk semua form modul Data Induk
+      if (container.dataset.diSubmitBound !== '1') {
+        container.dataset.diSubmitBound = '1';
+        container.addEventListener('submit', (ev) => {
+          const form = ev.target;
+          if (!form || !form.id) return;
+          const diForms = new Set([
+            'diYearForm',
+            'diClassForm',
+            'diStudentForm',
+            'diBulkEnrollForm',
+            'diSubjectForm',
+            'diTaForm'
+          ]);
+          if (diForms.has(form.id)) {
+            ev.preventDefault();
+          }
+        }, true);
+      }
+
       const state = {
         activeTab: 'tahun',
         academicYears: [],
@@ -106,7 +126,9 @@
           area.innerHTML = renderAlert('err', text);
           area.scrollIntoView({ block: 'center' });
         }
-        form.querySelectorAll('button[type="submit"]').forEach(b => { b.disabled = false; });
+        if (form) {
+          form.querySelectorAll('button[type="submit"]').forEach(b => { b.disabled = false; });
+        }
       }
 
       function renderShell() {
@@ -623,7 +645,6 @@
         `;
       }
 
-
       function renderSubjectsTab() {
         const editing = state.subjects.find(s => s.subject_id === state.editingSubjectId) || null;
         const rowsHtml = state.subjects.length
@@ -1110,14 +1131,12 @@
         if (searchSiswa) {
           searchSiswa.addEventListener('input', () => {
             state.searchSiswa = searchSiswa.value;
-            {
-              renderShell();
-              const nextInput = container.querySelector('#diSearchSiswa');
-              if (nextInput) {
-                nextInput.focus();
-                const len = nextInput.value.length;
-                nextInput.setSelectionRange(len, len);
-              }
+            renderShell();
+            const nextInput = container.querySelector('#diSearchSiswa');
+            if (nextInput) {
+              nextInput.focus();
+              const len = nextInput.value.length;
+              nextInput.setSelectionRange(len, len);
             }
           });
         }
@@ -1159,14 +1178,12 @@
         if (enrollSearchInput) {
           enrollSearchInput.addEventListener('input', () => {
             state.enrollSearch = enrollSearchInput.value;
-            {
-              renderShell();
-              const nextInput = container.querySelector('#diEnrollSearch');
-              if (nextInput) {
-                nextInput.focus();
-                const len = nextInput.value.length;
-                nextInput.setSelectionRange(len, len);
-              }
+            renderShell();
+            const nextInput = container.querySelector('#diEnrollSearch');
+            if (nextInput) {
+              nextInput.focus();
+              const len = nextInput.value.length;
+              nextInput.setSelectionRange(len, len);
             }
           });
         }
@@ -1236,8 +1253,6 @@
             }
           });
         }
-      }
-
 
         // Mata Pelajaran (SERVER)
         const subjectForm = container.querySelector('#diSubjectForm');
@@ -1262,6 +1277,7 @@
             }
           });
         }
+
         const subjectCancelBtn = container.querySelector('#diSubjectCancelBtn');
         if (subjectCancelBtn) {
           subjectCancelBtn.addEventListener('click', () => {
@@ -1269,6 +1285,7 @@
             renderShell();
           });
         }
+
         container.querySelectorAll('[data-edit-subject]').forEach(btn => {
           btn.addEventListener('click', () => {
             state.editingSubjectId = btn.getAttribute('data-edit-subject') || '';
@@ -1276,6 +1293,7 @@
             renderShell();
           });
         });
+
         container.querySelectorAll('[data-toggle-subject]').forEach(btn => {
           btn.addEventListener('click', async () => {
             const sid = btn.getAttribute('data-toggle-subject');
@@ -1333,8 +1351,10 @@
             }
           });
         }
+
         const taCancelBtn = container.querySelector('#diTaCancelBtn');
         if (taCancelBtn) taCancelBtn.addEventListener('click', () => { state.editingAssignmentId = ''; renderShell(); });
+
         container.querySelectorAll('[data-edit-ta]').forEach(btn => {
           btn.addEventListener('click', () => {
             state.editingAssignmentId = btn.getAttribute('data-edit-ta') || '';
@@ -1342,6 +1362,7 @@
             renderShell();
           });
         });
+
         container.querySelectorAll('[data-toggle-ta]').forEach(btn => {
           btn.addEventListener('click', async () => {
             const aid = btn.getAttribute('data-toggle-ta');
@@ -1419,8 +1440,9 @@
             }
           });
         }
+      }
 
-        await fetchAllData();
+      await fetchAllData();
     }
   };
 })();
