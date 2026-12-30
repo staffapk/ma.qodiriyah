@@ -1,4 +1,4 @@
-const CACHE_NAME = 'staff-pendidik-fase1-v18';
+const CACHE_NAME = 'staff-pendidik-fase1-v19';
 const STATIC_ASSETS = [
   './',
   './index.html',
