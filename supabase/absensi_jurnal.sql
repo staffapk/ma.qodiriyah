@@ -1,13 +1,14 @@
 -- =============================================================================
--- MODUL ABSENSI DAN JURNAL MENGAJAR (Staff Pendidik Beta) — TAHAP 1
--- File: absensi_jurnal.sql
+-- MODUL ABSENSI DAN JURNAL MENGAJAR (Staff Pendidik Beta) — TAHAP 1 (REVISI)
+-- File: supabase/absensi_jurnal.sql
 --
 -- Ketentuan keamanan & integritas:
 -- 1. Tidak menghapus, rename, atau mengubah perilaku tabel/fungsi lama.
--- 2. Skrip utuh, aman dijalankan ulang (idempoten), dalam satu transaksi.
+-- 2. Skrip utuh, aman dijalankan ulang (idempoten), termasuk jika versi lama
+--    sudah terpasang, dalam satu transaksi.
 -- 3. RLS aktif tanpa policy; hak public, anon, authenticated dicabut; hanya service_role.
 -- 4. Tidak ada hapus permanen (trigger prevent_hard_delete_data_induk).
--- 5. Foreign key komposit menjamin institution_id sama di semua relasi.
+-- 5. Foreign key menjamin institution_id sama di semua relasi.
 -- 6. Semua perubahan data dicatat ke public.audit_logs.
 -- 7. Pesan error berbahasa Indonesia.
 -- =============================================================================
@@ -15,30 +16,53 @@
 begin;
 
 -- -----------------------------------------------------------------------------
--- 0. Prasyarat Unique Key Komposit pada Tabel Lama (Non-Destruktif)
---    Alasan: Diperlukan agar teaching_journals dapat memakai FK komposit ke
---    teaching_assignments untuk menjamin institution_id, academic_year_id,
---    class_id, subject_id, dan teacher_user_id selalu konsisten dengan
---    pembagian mengajarnya di database.
+-- 0. Prasyarat Unique Key pada Tabel Lama (Non-Destruktif & Migrasi dari Versi Lama)
+--    - Hapus FK komposit 6 kolom pada teaching_journals terlebih dulu (jika ada),
+--      lalu hapus unique constraint teaching_assignments_inst_id_composite_unique
+--      (jika ada), agar guru, kelas, atau mapel di Pembagian Mengajar tetap bisa
+--      diubah walau sudah ada jurnal.
+--    - Pastikan unique constraint (institution_id, assignment_id) tersedia.
 -- -----------------------------------------------------------------------------
 do $$
 begin
-  if not exists (
+  if to_regclass('public.teaching_journals') is not null then
+    if exists (
+      select 1
+      from pg_constraint
+      where conname = 'teaching_journals_ta_same_inst_composite_fk'
+        and conrelid = 'public.teaching_journals'::regclass
+    ) then
+      alter table public.teaching_journals
+        drop constraint teaching_journals_ta_same_inst_composite_fk;
+    end if;
+  end if;
+
+  if exists (
     select 1
     from pg_constraint
     where conname = 'teaching_assignments_inst_id_composite_unique'
       and conrelid = 'public.teaching_assignments'::regclass
   ) then
     alter table public.teaching_assignments
-      add constraint teaching_assignments_inst_id_composite_unique
-      unique (institution_id, assignment_id, academic_year_id, class_id, subject_id, teacher_user_id);
+      drop constraint teaching_assignments_inst_id_composite_unique;
+  end if;
+
+  if not exists (
+    select 1
+    from pg_constraint
+    where conname = 'teaching_assignments_inst_id_unique'
+      and conrelid = 'public.teaching_assignments'::regclass
+  ) then
+    alter table public.teaching_assignments
+      add constraint teaching_assignments_inst_id_unique
+      unique (institution_id, assignment_id);
   end if;
 end $$;
 
 -- -----------------------------------------------------------------------------
 -- 1. Tabel: semester_periods (Periode Tanggal Semester)
 --    Diatur khusus oleh SERVER. Periode antar semester dalam satu lembaga
---    tidak boleh tumpang tindih (dicek via EXCLUDE / validasi trigger).
+--    tidak boleh tumpang tindih (dicek via advisory lock & validasi).
 -- -----------------------------------------------------------------------------
 create table if not exists public.semester_periods (
   period_id text not null,
@@ -74,6 +98,7 @@ create trigger trg_no_delete_semester_periods
 
 -- -----------------------------------------------------------------------------
 -- 2. Tabel: teaching_journals (Jurnal Mengajar)
+--    FK ke teaching_assignments cukup (institution_id, assignment_id).
 -- -----------------------------------------------------------------------------
 create table if not exists public.teaching_journals (
   journal_id text not null,
@@ -97,11 +122,28 @@ create table if not exists public.teaching_journals (
     jam_mulai >= 1 and jam_selesai >= jam_mulai and jam_selesai <= 20
   ),
   constraint teaching_journals_materi_check check (btrim(materi) <> ''),
-  constraint teaching_journals_ta_same_inst_composite_fk
-    foreign key (institution_id, assignment_id, academic_year_id, class_id, subject_id, teacher_user_id)
-    references public.teaching_assignments (institution_id, assignment_id, academic_year_id, class_id, subject_id, teacher_user_id)
+  constraint teaching_journals_ta_same_inst_fk
+    foreign key (institution_id, assignment_id)
+    references public.teaching_assignments (institution_id, assignment_id)
     on delete restrict
 );
+
+-- Pastikan FK 2 kolom ada jika tabel teaching_journals sudah terpasang dari versi lama
+do $$
+begin
+  if not exists (
+    select 1
+    from pg_constraint
+    where conname = 'teaching_journals_ta_same_inst_fk'
+      and conrelid = 'public.teaching_journals'::regclass
+  ) then
+    alter table public.teaching_journals
+      add constraint teaching_journals_ta_same_inst_fk
+      foreign key (institution_id, assignment_id)
+      references public.teaching_assignments (institution_id, assignment_id)
+      on delete restrict;
+  end if;
+end $$;
 
 create index if not exists idx_tj_inst_class_date
   on public.teaching_journals (institution_id, class_id, tanggal)
@@ -368,6 +410,21 @@ begin
     return jsonb_build_object(
       'status', 'Alpa',
       'keterangan', null,
+      'jumlah_mapel', v_total,
+      'bolos_detail', '[]'::jsonb
+    );
+  end if;
+
+  -- Aturan tambahan: Tidak ada mapel Hadir, BK kosong, dan ada campuran Alpa dengan Sakit/Izin -> "Perlu dicek"
+  if v_hadir = 0 and nullif(btrim(coalesce(p_bk_status, '')), '') is null and v_alpa > 0 and (v_sakit > 0 or v_izin > 0) then
+    v_ket_detail := concat_ws(', ',
+      v_alpa || ' mapel Alpa',
+      case when v_sakit > 0 then v_sakit || ' mapel Sakit' else null end,
+      case when v_izin > 0 then v_izin || ' mapel Izin' else null end
+    );
+    return jsonb_build_object(
+      'status', 'Perlu dicek',
+      'keterangan', 'BK belum diisi dan terdapat campuran: ' || v_ket_detail || '.',
       'jumlah_mapel', v_total,
       'bolos_detail', '[]'::jsonb
     );
@@ -829,7 +886,13 @@ declare
   v_materi text := btrim(coalesce(p_materi, ''));
   v_catatan text := nullif(btrim(coalesce(p_catatan, '')), '');
   v_ta record;
+  v_existing record;
   v_j_id text;
+  v_ay_id text;
+  v_tahun text;
+  v_class_id text;
+  v_subject_id text;
+  v_teacher_id text;
   v_action text;
   v_now timestamptz := now();
   v_item jsonb;
@@ -841,9 +904,6 @@ begin
   v_roles := public.assert_data_induk_role(p_inst_id, p_actor_user_id, array['SERVER', 'GURU_MAPEL']);
   v_is_server := (v_roles && array['SERVER']);
 
-  if v_asg_id = '' then
-    raise exception 'Pembagian mengajar wajib dipilih.' using errcode = 'P0001';
-  end if;
   if v_materi = '' then
     raise exception 'Materi pembelajaran wajib diisi.' using errcode = 'P0001';
   end if;
@@ -851,51 +911,85 @@ begin
     raise exception 'Jam ke mulai dan selesai tidak valid (1–20, selesai >= mulai).' using errcode = 'P0001';
   end if;
 
-  select ta.assignment_id, ta.academic_year_id, ta.nama_tahun_ajaran,
-         ta.class_id, ta.subject_id, ta.teacher_user_id, ta.is_active
-    into v_ta
-    from public.teaching_assignments ta
-   where ta.institution_id = p_inst_id
-     and ta.assignment_id = v_asg_id;
-
-  if not found then
-    raise exception 'Pembagian mengajar tidak ditemukan di lembaga ini.' using errcode = 'P0001';
-  end if;
-  if not v_ta.is_active then
-    raise exception 'Pembagian mengajar sudah tidak aktif.' using errcode = 'P0001';
-  end if;
-
-  if not v_is_server and v_ta.teacher_user_id <> p_actor_user_id then
-    raise exception 'Akses ditolak. Anda hanya dapat mengisi jurnal untuk pembagian mengajar milik Anda sendiri.' using errcode = 'P0001';
-  end if;
-
-  perform public.assert_absensi_tanggal_allowed(p_inst_id, v_ta.academic_year_id, p_tanggal, v_is_server);
-
-  -- Advisory lock berurutan berdasarkan kelas & guru pada tanggal tsb untuk cegah race condition jam bentrok
-  perform pg_advisory_xact_lock(hashtext('tj_cls:' || p_inst_id || ':' || v_ta.class_id || ':' || p_tanggal::text));
-  perform pg_advisory_xact_lock(hashtext('tj_tch:' || p_inst_id || ':' || v_ta.teacher_user_id || ':' || p_tanggal::text));
-
   if p_journal_id is null or btrim(p_journal_id) = '' then
+    -- CREATE: wajib pilih pembagian mengajar & wajib isi daftar absensi
+    if v_asg_id = '' then
+      raise exception 'Pembagian mengajar wajib dipilih.' using errcode = 'P0001';
+    end if;
+    if p_attendances is null or jsonb_typeof(p_attendances) <> 'array' or jsonb_array_length(p_attendances) = 0 then
+      raise exception 'Daftar absensi siswa wajib diisi saat membuat jurnal baru.' using errcode = 'P0001';
+    end if;
+
+    select ta.assignment_id, ta.academic_year_id, ta.nama_tahun_ajaran,
+           ta.class_id, ta.subject_id, ta.teacher_user_id, ta.is_active
+      into v_ta
+      from public.teaching_assignments ta
+     where ta.institution_id = p_inst_id
+       and ta.assignment_id = v_asg_id;
+
+    if not found then
+      raise exception 'Pembagian mengajar tidak ditemukan di lembaga ini.' using errcode = 'P0001';
+    end if;
+    if not v_ta.is_active then
+      raise exception 'Pembagian mengajar sudah tidak aktif.' using errcode = 'P0001';
+    end if;
+
+    if not v_is_server and v_ta.teacher_user_id <> p_actor_user_id then
+      raise exception 'Akses ditolak. Anda hanya dapat mengisi jurnal untuk pembagian mengajar milik Anda sendiri.' using errcode = 'P0001';
+    end if;
+
     v_j_id := 'JRN-' || substr(md5(random()::text || clock_timestamp()::text), 1, 8);
+    v_ay_id := v_ta.academic_year_id;
+    v_tahun := v_ta.nama_tahun_ajaran;
+    v_class_id := v_ta.class_id;
+    v_subject_id := v_ta.subject_id;
+    v_teacher_id := v_ta.teacher_user_id;
     v_action := 'CREATE_JOURNAL';
   else
+    -- UPDATE: pakai salinan yang tersimpan di jurnal; assignment_id tidak boleh diganti
     v_j_id := btrim(p_journal_id);
-    if not exists (
-      select 1 from public.teaching_journals j
-       where j.institution_id = p_inst_id
-         and j.journal_id = v_j_id
-         and (v_is_server or j.teacher_user_id = p_actor_user_id)
-    ) then
-      raise exception 'Jurnal tidak ditemukan atau bukan milik Anda.' using errcode = 'P0001';
+    select j.journal_id, j.assignment_id, j.academic_year_id, j.class_id,
+           j.subject_id, j.teacher_user_id, ay.nama as nama_tahun_ajaran
+      into v_existing
+      from public.teaching_journals j
+      join public.academic_years ay
+        on ay.institution_id = j.institution_id
+       and ay.academic_year_id = j.academic_year_id
+     where j.institution_id = p_inst_id
+       and j.journal_id = v_j_id;
+
+    if not found then
+      raise exception 'Jurnal tidak ditemukan di lembaga ini.' using errcode = 'P0001';
     end if;
+
+    if v_asg_id <> '' and v_asg_id <> v_existing.assignment_id then
+      raise exception 'Pembagian mengajar pada jurnal tidak dapat diganti.' using errcode = 'P0001';
+    end if;
+
+    if not v_is_server and v_existing.teacher_user_id <> p_actor_user_id then
+      raise exception 'Akses ditolak. Jurnal ini bukan milik Anda.' using errcode = 'P0001';
+    end if;
+
+    v_asg_id := v_existing.assignment_id;
+    v_ay_id := v_existing.academic_year_id;
+    v_tahun := v_existing.nama_tahun_ajaran;
+    v_class_id := v_existing.class_id;
+    v_subject_id := v_existing.subject_id;
+    v_teacher_id := v_existing.teacher_user_id;
     v_action := 'UPDATE_JOURNAL';
   end if;
+
+  perform public.assert_absensi_tanggal_allowed(p_inst_id, v_ay_id, p_tanggal, v_is_server);
+
+  -- Advisory lock berurutan berdasarkan kelas & guru pada tanggal tsb untuk cegah race condition jam bentrok
+  perform pg_advisory_xact_lock(hashtext('tj_cls:' || p_inst_id || ':' || v_class_id || ':' || p_tanggal::text));
+  perform pg_advisory_xact_lock(hashtext('tj_tch:' || p_inst_id || ':' || v_teacher_id || ':' || p_tanggal::text));
 
   -- Cek jam bentrok untuk kelas yang sama pada tanggal yang sama
   if exists (
     select 1 from public.teaching_journals j
      where j.institution_id = p_inst_id
-       and j.class_id = v_ta.class_id
+       and j.class_id = v_class_id
        and j.tanggal = p_tanggal
        and j.is_active = true
        and j.journal_id <> v_j_id
@@ -908,7 +1002,7 @@ begin
   if exists (
     select 1 from public.teaching_journals j
      where j.institution_id = p_inst_id
-       and j.teacher_user_id = v_ta.teacher_user_id
+       and j.teacher_user_id = v_teacher_id
        and j.tanggal = p_tanggal
        and j.is_active = true
        and j.journal_id <> v_j_id
@@ -922,17 +1016,13 @@ begin
       journal_id, institution_id, assignment_id, academic_year_id, class_id, subject_id,
       teacher_user_id, tanggal, jam_mulai, jam_selesai, materi, catatan, is_active, created_at, updated_at
     ) values (
-      v_j_id, p_inst_id, v_ta.assignment_id, v_ta.academic_year_id, v_ta.class_id, v_ta.subject_id,
-      v_ta.teacher_user_id, p_tanggal, p_jam_mulai, p_jam_selesai, v_materi, v_catatan, true, v_now, v_now
+      v_j_id, p_inst_id, v_asg_id, v_ay_id, v_class_id, v_subject_id,
+      v_teacher_id, p_tanggal, p_jam_mulai, p_jam_selesai, v_materi, v_catatan, true, v_now, v_now
     );
   else
+    -- Jangan menimpa salinan assignment_id, academic_year_id, class_id, subject_id, teacher_user_id
     update public.teaching_journals
-       set assignment_id = v_ta.assignment_id,
-           academic_year_id = v_ta.academic_year_id,
-           class_id = v_ta.class_id,
-           subject_id = v_ta.subject_id,
-           teacher_user_id = v_ta.teacher_user_id,
-           tanggal = p_tanggal,
+       set tanggal = p_tanggal,
            jam_mulai = p_jam_mulai,
            jam_selesai = p_jam_selesai,
            materi = v_materi,
@@ -968,8 +1058,8 @@ begin
            and e.student_id = s.student_id
          where s.institution_id = p_inst_id
            and s.student_id = v_sid
-           and e.class_id = v_ta.class_id
-           and e.nama_tahun_ajaran = v_ta.nama_tahun_ajaran
+           and e.class_id = v_class_id
+           and e.nama_tahun_ajaran = v_tahun
            and s.status = 'aktif'
       ) and not exists (
         select 1 from public.journal_attendances ja
@@ -977,7 +1067,7 @@ begin
            and ja.journal_id = v_j_id
            and ja.student_id = v_sid
       ) then
-        raise exception 'Siswa (%) bukan siswa aktif di kelas ini pada tahun ajaran %.', v_sid, v_ta.nama_tahun_ajaran using errcode = 'P0001';
+        raise exception 'Siswa (%) bukan siswa aktif di kelas ini pada tahun ajaran %.', v_sid, v_tahun using errcode = 'P0001';
       end if;
 
       insert into public.journal_attendances (
@@ -1003,8 +1093,8 @@ begin
     'AUD-' || substr(md5(random()::text || clock_timestamp()::text), 1, 8),
     p_inst_id, p_actor_user_id, p_actor_username, v_action, v_j_id,
     json_build_object(
-      'assignment_id', v_ta.assignment_id,
-      'class_id', v_ta.class_id,
+      'assignment_id', v_asg_id,
+      'class_id', v_class_id,
       'tanggal', p_tanggal,
       'jam_mulai', p_jam_mulai,
       'jam_selesai', p_jam_selesai,
@@ -1327,8 +1417,8 @@ grant execute on function public.rpc_cancel_bk_attendance(text, text, text, text
 
 -- -----------------------------------------------------------------------------
 -- 12. RPC: Rekap Absensi per Kelas dan Rentang Tanggal
---     Menghitung status harian (compute_daily_status), jumlah Hadir/Sakit/Izin/
---     Alpa/Bolos/Perlu dicek/Belum diabsen, dan rincian per mapel.
+--     - Daftar siswa dari enrollments hanya yang berstatus aktif.
+--     - Siswa nonaktif tetap muncul jika punya catatan dalam rentang tanggal.
 -- -----------------------------------------------------------------------------
 create or replace function public.rpc_get_attendance_recap(
   p_inst_id text,
@@ -1393,6 +1483,7 @@ begin
     where s.institution_id = p_inst_id
       and e.class_id = v_cls_id
       and e.nama_tahun_ajaran = v_tahun
+      and s.status = 'aktif'
     union
     select distinct s.student_id, s.nis, s.nama, s.jenis_kelamin
     from public.journal_attendances ja
