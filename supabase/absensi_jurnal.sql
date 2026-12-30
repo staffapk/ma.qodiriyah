@@ -949,25 +949,30 @@ begin
     -- UPDATE: pakai salinan yang tersimpan di jurnal; assignment_id tidak boleh diganti
     v_j_id := btrim(p_journal_id);
     select j.journal_id, j.assignment_id, j.academic_year_id, j.class_id,
-           j.subject_id, j.teacher_user_id, ay.nama as nama_tahun_ajaran
+           j.subject_id, j.teacher_user_id, j.is_active, ay.nama as nama_tahun_ajaran
       into v_existing
       from public.teaching_journals j
       join public.academic_years ay
         on ay.institution_id = j.institution_id
        and ay.academic_year_id = j.academic_year_id
      where j.institution_id = p_inst_id
-       and j.journal_id = v_j_id;
+       and j.journal_id = v_j_id
+       for update of j;
 
     if not found then
       raise exception 'Jurnal tidak ditemukan di lembaga ini.' using errcode = 'P0001';
     end if;
 
-    if v_asg_id <> '' and v_asg_id <> v_existing.assignment_id then
-      raise exception 'Pembagian mengajar pada jurnal tidak dapat diganti.' using errcode = 'P0001';
-    end if;
-
     if not v_is_server and v_existing.teacher_user_id <> p_actor_user_id then
       raise exception 'Akses ditolak. Jurnal ini bukan milik Anda.' using errcode = 'P0001';
+    end if;
+
+    if v_existing.is_active = false then
+      raise exception 'Jurnal yang sudah dibatalkan tidak dapat diubah.' using errcode = 'P0001';
+    end if;
+
+    if v_asg_id <> '' and v_asg_id <> v_existing.assignment_id then
+      raise exception 'Pembagian mengajar pada jurnal tidak dapat diganti.' using errcode = 'P0001';
     end if;
 
     v_asg_id := v_existing.assignment_id;
@@ -1640,5 +1645,72 @@ $function$;
 
 revoke execute on function public.rpc_get_attendance_recap(text, text, text, text, date, date) from public, anon, authenticated;
 grant execute on function public.rpc_get_attendance_recap(text, text, text, text, date, date) to service_role;
+
+-- -----------------------------------------------------------------------------
+-- 13. RPC: Daftar Kelas Aktif untuk Modul Absensi (SERVER, BK, WALI_KELAS)
+--     - SERVER & BK: semua kelas aktif pada tahun ajaran milik semester tersebut.
+--     - WALI_KELAS: hanya kelas aktif yang diwalikannya (jika juga SERVER/BK, semua).
+-- -----------------------------------------------------------------------------
+create or replace function public.rpc_get_absensi_classes(
+  p_inst_id text,
+  p_actor_user_id text,
+  p_academic_year_id text
+) returns jsonb
+language plpgsql
+stable
+as $function$
+declare
+  v_roles text[];
+  v_is_all boolean;
+  v_ay_id text := btrim(coalesce(p_academic_year_id, ''));
+  v_tahun text;
+  v_result jsonb;
+begin
+  v_roles := public.assert_data_induk_role(p_inst_id, p_actor_user_id, array['SERVER', 'BK', 'WALI_KELAS']);
+  v_is_all := (v_roles && array['SERVER', 'BK']);
+
+  if v_ay_id = '' then
+    raise exception 'Semester wajib diisi.' using errcode = 'P0001';
+  end if;
+
+  select ay.nama into v_tahun
+    from public.academic_years ay
+   where ay.institution_id = p_inst_id
+     and ay.academic_year_id = v_ay_id;
+
+  if not found then
+    raise exception 'Semester tidak ditemukan di lembaga ini.' using errcode = 'P0001';
+  end if;
+
+  select coalesce(
+    jsonb_agg(
+      jsonb_build_object(
+        'class_id', t.class_id,
+        'nama_kelas', t.nama_kelas,
+        'tingkat', t.tingkat
+      )
+      order by t.tingkat asc, t.nama_kelas asc
+    ),
+    '[]'::jsonb
+  )
+    into v_result
+    from (
+      select
+        c.class_id,
+        c.nama_kelas,
+        c.tingkat
+      from public.classes c
+      where c.institution_id = p_inst_id
+        and c.nama_tahun_ajaran = v_tahun
+        and c.is_active = true
+        and (v_is_all or c.wali_user_id = p_actor_user_id)
+    ) t;
+
+  return v_result;
+end;
+$function$;
+
+revoke execute on function public.rpc_get_absensi_classes(text, text, text) from public, anon, authenticated;
+grant execute on function public.rpc_get_absensi_classes(text, text, text) to service_role;
 
 commit;

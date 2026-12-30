@@ -16,6 +16,7 @@ const ATTENDANCE_STATUSES = new Set(["Hadir", "Sakit", "Izin", "Alpa"]);
 const MAX_TEXT_LENGTH = 2000;
 const MAX_SHORT_TEXT_LENGTH = 500;
 const MAX_ATTENDANCE_ROWS = 500;
+const ABSENSI_DB_ERROR_MSG = "Terjadi kesalahan saat memproses data absensi. Silakan coba lagi.";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -158,14 +159,6 @@ function validateEntityId(val: unknown, label: string, required = true): string 
   return s;
 }
 
-function validateUuidStrict(val: unknown, label: string): string {
-  const s = String(val ?? "").trim();
-  if (!/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$/.test(s)) {
-    throw new Error(`${label} harus berupa UUID yang valid.`);
-  }
-  return s;
-}
-
 function validateJamRange(mulaiRaw: unknown, selesaiRaw: unknown): { jamMulai: number; jamSelesai: number } {
   const mulai = Number(mulaiRaw);
   const selesai = Number(selesaiRaw);
@@ -179,7 +172,14 @@ function validateJamRange(mulaiRaw: unknown, selesaiRaw: unknown): { jamMulai: n
 }
 
 function validateBoundedText(val: unknown, label: string, maxLen: number, required = false): string | null {
-  const s = String(val ?? "").trim();
+  if (val === undefined || val === null) {
+    if (required) throw new Error(`${label} wajib diisi.`);
+    return null;
+  }
+  if (typeof val !== "string") {
+    throw new Error(`${label} harus berupa teks.`);
+  }
+  const s = val.trim();
   if (!s) {
     if (required) throw new Error(`${label} wajib diisi.`);
     return null;
@@ -188,6 +188,28 @@ function validateBoundedText(val: unknown, label: string, maxLen: number, requir
     throw new Error(`${label} maksimal ${maxLen} karakter.`);
   }
   return s;
+}
+
+function validateOptionalBoolean(val: unknown, label: string, defaultValue: boolean): boolean {
+  if (val === undefined || val === null) {
+    return defaultValue;
+  }
+  if (typeof val !== "boolean") {
+    throw new Error(`${label} harus berupa boolean (true/false).`);
+  }
+  return val;
+}
+
+function throwAbsensiRpcError(error: { code?: string; message?: string }, context: string): never {
+  if (error.code === "P0001") {
+    const e = new Error(error.message || ABSENSI_DB_ERROR_MSG);
+    (e as { code?: string }).code = "P0001";
+    throw e;
+  }
+  console.error(`[absensi_jurnal:${context}]`, error);
+  const e = new Error(ABSENSI_DB_ERROR_MSG);
+  (e as { code?: string }).code = "DB_ERROR";
+  throw e;
 }
 
 function validateAttendanceRows(raw: unknown, label: string, required: boolean) {
@@ -1238,6 +1260,19 @@ Deno.serve(async (req) => {
       // - Memanggil fungsi rpc_* di absensi_jurnal.sql dengan service_role
       // =========================================================================
 
+      case "get_absensi_classes": {
+        const auth = await requireAuth(sb, token);
+        requireAnyRole(auth, ["SERVER", "BK", "WALI_KELAS"]);
+        const academicYearId = validateEntityId(p.academic_year_id, "academic_year_id", true) as string;
+        const { data, error } = await sb.rpc("rpc_get_absensi_classes", {
+          p_inst_id: auth.institution_id,
+          p_actor_user_id: auth.user_id,
+          p_academic_year_id: academicYearId
+        });
+        if (error) throwAbsensiRpcError(error, "get_absensi_classes");
+        return jsonOk(Array.isArray(data) ? data : []);
+      }
+
       case "get_semester_periods": {
         const auth = await requireAuth(sb, token);
         requireAnyRole(auth, ["SERVER", "GURU_MAPEL", "BK", "WALI_KELAS"]);
@@ -1247,7 +1282,7 @@ Deno.serve(async (req) => {
           p_actor_user_id: auth.user_id,
           p_academic_year_id: academicYearId
         });
-        if (error) throw new Error(error.message);
+        if (error) throwAbsensiRpcError(error, "get_semester_periods");
         return jsonOk(Array.isArray(data) ? data : []);
       }
 
@@ -1260,7 +1295,7 @@ Deno.serve(async (req) => {
         if (tanggalSelesai < tanggalMulai) {
           throw new Error("Tanggal selesai tidak boleh lebih awal dari tanggal mulai.");
         }
-        const isActive = p.is_active === undefined ? true : Boolean(p.is_active);
+        const isActive = validateOptionalBoolean(p.is_active, "is_active", true);
         const { data, error } = await sb.rpc("rpc_save_semester_period", {
           p_inst_id: auth.institution_id,
           p_actor_user_id: auth.user_id,
@@ -1270,7 +1305,7 @@ Deno.serve(async (req) => {
           p_tanggal_selesai: tanggalSelesai,
           p_is_active: isActive
         });
-        if (error) throw new Error(error.message);
+        if (error) throwAbsensiRpcError(error, "save_semester_period");
         return jsonOk(data);
       }
 
@@ -1283,7 +1318,7 @@ Deno.serve(async (req) => {
           p_actor_user_id: auth.user_id,
           p_academic_year_id: academicYearId
         });
-        if (error) throw new Error(error.message);
+        if (error) throwAbsensiRpcError(error, "get_teacher_assignments");
         return jsonOk(Array.isArray(data) ? data : []);
       }
 
@@ -1300,7 +1335,7 @@ Deno.serve(async (req) => {
           p_academic_year_id: academicYearId,
           p_tanggal: tanggal
         });
-        if (error) throw new Error(error.message);
+        if (error) throwAbsensiRpcError(error, "get_class_students_with_bk");
         return jsonOk(Array.isArray(data) ? data : []);
       }
 
@@ -1315,7 +1350,7 @@ Deno.serve(async (req) => {
         if (tanggalMulai && tanggalSelesai && tanggalSelesai < tanggalMulai) {
           throw new Error("Tanggal selesai tidak boleh lebih awal dari tanggal mulai.");
         }
-        const includeInactive = Boolean(p.include_inactive);
+        const includeInactive = validateOptionalBoolean(p.include_inactive, "include_inactive", false);
         const { data, error } = await sb.rpc("rpc_get_journals", {
           p_inst_id: auth.institution_id,
           p_actor_user_id: auth.user_id,
@@ -1326,7 +1361,7 @@ Deno.serve(async (req) => {
           p_tanggal_selesai: tanggalSelesai,
           p_include_inactive: includeInactive
         });
-        if (error) throw new Error(error.message);
+        if (error) throwAbsensiRpcError(error, "get_journals");
         return jsonOk(Array.isArray(data) ? data : []);
       }
 
@@ -1368,7 +1403,7 @@ Deno.serve(async (req) => {
           p_catatan: catatan,
           p_attendances: attendances
         });
-        if (error) throw new Error(error.message);
+        if (error) throwAbsensiRpcError(error, "save_journal");
         return jsonOk(data);
       }
 
@@ -1382,7 +1417,7 @@ Deno.serve(async (req) => {
           p_actor_username: auth.username,
           p_journal_id: journalId
         });
-        if (error) throw new Error(error.message);
+        if (error) throwAbsensiRpcError(error, "cancel_journal");
         return jsonOk(data);
       }
 
@@ -1395,7 +1430,7 @@ Deno.serve(async (req) => {
         if (tanggalMulai && tanggalSelesai && tanggalSelesai < tanggalMulai) {
           throw new Error("Tanggal selesai tidak boleh lebih awal dari tanggal mulai.");
         }
-        const includeInactive = Boolean(p.include_inactive);
+        const includeInactive = validateOptionalBoolean(p.include_inactive, "include_inactive", false);
         const { data, error } = await sb.rpc("rpc_get_bk_attendances", {
           p_inst_id: auth.institution_id,
           p_actor_user_id: auth.user_id,
@@ -1404,7 +1439,7 @@ Deno.serve(async (req) => {
           p_tanggal_selesai: tanggalSelesai,
           p_include_inactive: includeInactive
         });
-        if (error) throw new Error(error.message);
+        if (error) throwAbsensiRpcError(error, "get_bk_attendances");
         return jsonOk(Array.isArray(data) ? data : []);
       }
 
@@ -1424,7 +1459,7 @@ Deno.serve(async (req) => {
           p_tanggal: tanggal,
           p_attendances: attendances
         });
-        if (error) throw new Error(error.message);
+        if (error) throwAbsensiRpcError(error, "save_bk_attendances");
         return jsonOk(data);
       }
 
@@ -1438,7 +1473,7 @@ Deno.serve(async (req) => {
           p_actor_username: auth.username,
           p_bk_attendance_id: bkAttendanceId
         });
-        if (error) throw new Error(error.message);
+        if (error) throwAbsensiRpcError(error, "cancel_bk_attendance");
         return jsonOk(data);
       }
 
@@ -1460,7 +1495,7 @@ Deno.serve(async (req) => {
           p_tanggal_mulai: tanggalMulai,
           p_tanggal_selesai: tanggalSelesai
         });
-        if (error) throw new Error(error.message);
+        if (error) throwAbsensiRpcError(error, "get_attendance_recap");
         return jsonOk(data);
       }
 
