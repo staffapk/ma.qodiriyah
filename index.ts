@@ -845,7 +845,7 @@ Deno.serve(async (req) => {
 
       case "list_academic_years": {
         const auth = await requireAuth(sb, token);
-        requireAnyRole(auth, ["SERVER", "WALI_KELAS"]);
+        requireAnyRole(auth, ["SERVER", "WALI_KELAS", "GURU_MAPEL"]);
         const { data, error } = await sb
           .from("academic_years")
           .select("*")
