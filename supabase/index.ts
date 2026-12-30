@@ -12,6 +12,11 @@ const RATE_LIMIT_MAX_ATTEMPTS = 5;
 const RATE_LIMIT_LOCK_SECONDS = 15 * 60;
 const PASSWORD_HASH_ITERATIONS = 1000;
 
+const ATTENDANCE_STATUSES = new Set(["Hadir", "Sakit", "Izin", "Alpa"]);
+const MAX_TEXT_LENGTH = 2000;
+const MAX_SHORT_TEXT_LENGTH = 500;
+const MAX_ATTENDANCE_ROWS = 500;
+
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
@@ -120,6 +125,103 @@ function toDDMMYYYYFromIso(v: string | null): string {
   if (!v) return "";
   const m = String(v).slice(0, 10).match(/^(\d{4})-(\d{2})-(\d{2})$/);
   return m ? `${m[3]}-${m[2]}-${m[1]}` : String(v);
+}
+
+// Helper validasi khusus Modul Absensi & Jurnal Mengajar
+function validateIsoDateYYYYMMDD(val: unknown, label: string, required = true): string | null {
+  const s = String(val ?? "").trim();
+  if (!s) {
+    if (required) throw new Error(`${label} wajib diisi.`);
+    return null;
+  }
+  const m = s.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) throw new Error(`${label} harus berformat YYYY-MM-DD.`);
+  const y = parseInt(m[1], 10);
+  const mo = parseInt(m[2], 10);
+  const d = parseInt(m[3], 10);
+  const dt = new Date(Date.UTC(y, mo - 1, d));
+  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== mo - 1 || dt.getUTCDate() !== d) {
+    throw new Error(`${label} bukan tanggal yang valid.`);
+  }
+  return s;
+}
+
+function validateEntityId(val: unknown, label: string, required = true): string | null {
+  const s = String(val ?? "").trim();
+  if (!s) {
+    if (required) throw new Error(`${label} wajib diisi.`);
+    return null;
+  }
+  if (s.length > 100 || !/^[A-Za-z0-9._:-]+$/.test(s)) {
+    throw new Error(`Format ${label} tidak valid.`);
+  }
+  return s;
+}
+
+function validateUuidStrict(val: unknown, label: string): string {
+  const s = String(val ?? "").trim();
+  if (!/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$/.test(s)) {
+    throw new Error(`${label} harus berupa UUID yang valid.`);
+  }
+  return s;
+}
+
+function validateJamRange(mulaiRaw: unknown, selesaiRaw: unknown): { jamMulai: number; jamSelesai: number } {
+  const mulai = Number(mulaiRaw);
+  const selesai = Number(selesaiRaw);
+  if (!Number.isInteger(mulai) || !Number.isInteger(selesai)) {
+    throw new Error("Jam ke mulai dan selesai harus berupa bilangan bulat.");
+  }
+  if (mulai < 1 || selesai > 20 || selesai < mulai) {
+    throw new Error("Jam ke tidak valid (1–20, jam selesai harus >= jam mulai).");
+  }
+  return { jamMulai: mulai, jamSelesai: selesai };
+}
+
+function validateBoundedText(val: unknown, label: string, maxLen: number, required = false): string | null {
+  const s = String(val ?? "").trim();
+  if (!s) {
+    if (required) throw new Error(`${label} wajib diisi.`);
+    return null;
+  }
+  if (s.length > maxLen) {
+    throw new Error(`${label} maksimal ${maxLen} karakter.`);
+  }
+  return s;
+}
+
+function validateAttendanceRows(raw: unknown, label: string, required: boolean) {
+  if (raw === undefined || raw === null) {
+    if (required) throw new Error(`${label} wajib diisi.`);
+    return [];
+  }
+  if (!Array.isArray(raw)) {
+    throw new Error(`${label} harus berupa daftar (array).`);
+  }
+  if (raw.length > MAX_ATTENDANCE_ROWS) {
+    throw new Error(`${label} melebihi batas maksimal ${MAX_ATTENDANCE_ROWS} baris.`);
+  }
+  const seenStudents = new Set<string>();
+  const normalized: Array<{ student_id: string; status: string; keterangan: string | null }> = [];
+  for (let i = 0; i < raw.length; i++) {
+    const row = raw[i];
+    if (!row || typeof row !== "object") {
+      throw new Error(`Baris ${label} ke-${i + 1} tidak valid.`);
+    }
+    const r = row as Record<string, unknown>;
+    const studentId = validateEntityId(r.student_id, `student_id baris ${i + 1}`, true) as string;
+    if (seenStudents.has(studentId)) {
+      throw new Error(`Daftar siswa pada ${label} tidak boleh ganda (duplikat: ${studentId}).`);
+    }
+    seenStudents.add(studentId);
+    const status = String(r.status ?? "Hadir").trim() || "Hadir";
+    if (!ATTENDANCE_STATUSES.has(status)) {
+      throw new Error(`Status absensi baris ${i + 1} harus Hadir, Sakit, Izin, atau Alpa.`);
+    }
+    const ket = validateBoundedText(r.keterangan, `Keterangan baris ${i + 1}`, MAX_SHORT_TEXT_LENGTH, false);
+    normalized.push({ student_id: studentId, status, keterangan: ket });
+  }
+  return normalized;
 }
 
 async function rateLimitKey(bucket: string, id: string): Promise<string> {
@@ -1027,7 +1129,6 @@ Deno.serve(async (req) => {
         return jsonOk(filtered);
       }
 
-
       // =========================================================================
       // MODUL MATA PELAJARAN DAN PEMBAGIAN MENGAJAR (Kiriman 1)
       // - institution_id & peran diambil dari sesi di server (requireAuth)
@@ -1129,6 +1230,238 @@ Deno.serve(async (req) => {
         });
         if (error) throw new Error(error.message);
         return jsonOk(Array.isArray(data) ? data : []);
+      }
+
+      // =========================================================================
+      // TAHAP 2: MODUL ABSENSI DAN JURNAL MENGAJAR
+      // - Identitas & peran diambil dari sesi di server (requireAuth)
+      // - Memanggil fungsi rpc_* di absensi_jurnal.sql dengan service_role
+      // =========================================================================
+
+      case "get_semester_periods": {
+        const auth = await requireAuth(sb, token);
+        requireAnyRole(auth, ["SERVER", "GURU_MAPEL", "BK", "WALI_KELAS"]);
+        const academicYearId = validateEntityId(p.academic_year_id, "academic_year_id", false);
+        const { data, error } = await sb.rpc("rpc_get_semester_periods", {
+          p_inst_id: auth.institution_id,
+          p_actor_user_id: auth.user_id,
+          p_academic_year_id: academicYearId
+        });
+        if (error) throw new Error(error.message);
+        return jsonOk(Array.isArray(data) ? data : []);
+      }
+
+      case "save_semester_period": {
+        const auth = await requireAuth(sb, token);
+        requireRole(auth, "SERVER");
+        const academicYearId = validateEntityId(p.academic_year_id, "academic_year_id", true) as string;
+        const tanggalMulai = validateIsoDateYYYYMMDD(p.tanggal_mulai, "Tanggal mulai", true) as string;
+        const tanggalSelesai = validateIsoDateYYYYMMDD(p.tanggal_selesai, "Tanggal selesai", true) as string;
+        if (tanggalSelesai < tanggalMulai) {
+          throw new Error("Tanggal selesai tidak boleh lebih awal dari tanggal mulai.");
+        }
+        const isActive = p.is_active === undefined ? true : Boolean(p.is_active);
+        const { data, error } = await sb.rpc("rpc_save_semester_period", {
+          p_inst_id: auth.institution_id,
+          p_actor_user_id: auth.user_id,
+          p_actor_username: auth.username,
+          p_academic_year_id: academicYearId,
+          p_tanggal_mulai: tanggalMulai,
+          p_tanggal_selesai: tanggalSelesai,
+          p_is_active: isActive
+        });
+        if (error) throw new Error(error.message);
+        return jsonOk(data);
+      }
+
+      case "get_teacher_assignments": {
+        const auth = await requireAuth(sb, token);
+        requireAnyRole(auth, ["GURU_MAPEL", "SERVER"]);
+        const academicYearId = validateEntityId(p.academic_year_id, "academic_year_id", false);
+        const { data, error } = await sb.rpc("rpc_get_teacher_assignments", {
+          p_inst_id: auth.institution_id,
+          p_actor_user_id: auth.user_id,
+          p_academic_year_id: academicYearId
+        });
+        if (error) throw new Error(error.message);
+        return jsonOk(Array.isArray(data) ? data : []);
+      }
+
+      case "get_class_students_with_bk": {
+        const auth = await requireAuth(sb, token);
+        requireAnyRole(auth, ["SERVER", "BK", "GURU_MAPEL", "WALI_KELAS"]);
+        const classId = validateEntityId(p.class_id, "class_id", true) as string;
+        const academicYearId = validateEntityId(p.academic_year_id, "academic_year_id", true) as string;
+        const tanggal = validateIsoDateYYYYMMDD(p.tanggal, "Tanggal", true) as string;
+        const { data, error } = await sb.rpc("rpc_get_class_students_with_bk", {
+          p_inst_id: auth.institution_id,
+          p_actor_user_id: auth.user_id,
+          p_class_id: classId,
+          p_academic_year_id: academicYearId,
+          p_tanggal: tanggal
+        });
+        if (error) throw new Error(error.message);
+        return jsonOk(Array.isArray(data) ? data : []);
+      }
+
+      case "get_journals": {
+        const auth = await requireAuth(sb, token);
+        requireAnyRole(auth, ["SERVER", "BK", "GURU_MAPEL", "WALI_KELAS"]);
+        const academicYearId = validateEntityId(p.academic_year_id, "academic_year_id", false);
+        const classId = validateEntityId(p.class_id, "class_id", false);
+        const assignmentId = validateEntityId(p.assignment_id, "assignment_id", false);
+        const tanggalMulai = validateIsoDateYYYYMMDD(p.tanggal_mulai, "Tanggal mulai", false);
+        const tanggalSelesai = validateIsoDateYYYYMMDD(p.tanggal_selesai, "Tanggal selesai", false);
+        if (tanggalMulai && tanggalSelesai && tanggalSelesai < tanggalMulai) {
+          throw new Error("Tanggal selesai tidak boleh lebih awal dari tanggal mulai.");
+        }
+        const includeInactive = Boolean(p.include_inactive);
+        const { data, error } = await sb.rpc("rpc_get_journals", {
+          p_inst_id: auth.institution_id,
+          p_actor_user_id: auth.user_id,
+          p_academic_year_id: academicYearId,
+          p_class_id: classId,
+          p_assignment_id: assignmentId,
+          p_tanggal_mulai: tanggalMulai,
+          p_tanggal_selesai: tanggalSelesai,
+          p_include_inactive: includeInactive
+        });
+        if (error) throw new Error(error.message);
+        return jsonOk(Array.isArray(data) ? data : []);
+      }
+
+      case "save_journal": {
+        const auth = await requireAuth(sb, token);
+        requireAnyRole(auth, ["SERVER", "GURU_MAPEL"]);
+        const journalId = validateEntityId(p.journal_id, "journal_id", false);
+        const assignmentId = validateEntityId(p.assignment_id, "assignment_id", !journalId);
+        const tanggal = validateIsoDateYYYYMMDD(p.tanggal, "Tanggal", true) as string;
+        const { jamMulai, jamSelesai } = validateJamRange(p.jam_mulai, p.jam_selesai);
+        const materi = validateBoundedText(p.materi, "Materi pembelajaran", MAX_TEXT_LENGTH, true) as string;
+        const catatan = validateBoundedText(p.catatan, "Catatan", MAX_TEXT_LENGTH, false);
+        const attendances = validateAttendanceRows(p.attendances, "Daftar absensi", !journalId);
+
+        if (journalId) {
+          const { data: existingJournal, error: jErr } = await sb
+            .from("teaching_journals")
+            .select("journal_id,is_active")
+            .eq("institution_id", auth.institution_id)
+            .eq("journal_id", journalId)
+            .maybeSingle();
+          if (jErr) throw new Error("Gagal memeriksa status jurnal.");
+          if (!existingJournal) throw new Error("Jurnal tidak ditemukan di lembaga ini.");
+          if (existingJournal.is_active === false) {
+            throw new Error("Jurnal yang sudah dibatalkan tidak dapat diubah.");
+          }
+        }
+
+        const { data, error } = await sb.rpc("rpc_save_journal", {
+          p_inst_id: auth.institution_id,
+          p_actor_user_id: auth.user_id,
+          p_actor_username: auth.username,
+          p_journal_id: journalId,
+          p_assignment_id: assignmentId,
+          p_tanggal: tanggal,
+          p_jam_mulai: jamMulai,
+          p_jam_selesai: jamSelesai,
+          p_materi: materi,
+          p_catatan: catatan,
+          p_attendances: attendances
+        });
+        if (error) throw new Error(error.message);
+        return jsonOk(data);
+      }
+
+      case "cancel_journal": {
+        const auth = await requireAuth(sb, token);
+        requireAnyRole(auth, ["SERVER", "GURU_MAPEL"]);
+        const journalId = validateEntityId(p.journal_id, "journal_id", true) as string;
+        const { data, error } = await sb.rpc("rpc_cancel_journal", {
+          p_inst_id: auth.institution_id,
+          p_actor_user_id: auth.user_id,
+          p_actor_username: auth.username,
+          p_journal_id: journalId
+        });
+        if (error) throw new Error(error.message);
+        return jsonOk(data);
+      }
+
+      case "get_bk_attendances": {
+        const auth = await requireAuth(sb, token);
+        requireAnyRole(auth, ["SERVER", "BK", "WALI_KELAS"]);
+        const classId = validateEntityId(p.class_id, "class_id", false);
+        const tanggalMulai = validateIsoDateYYYYMMDD(p.tanggal_mulai, "Tanggal mulai", false);
+        const tanggalSelesai = validateIsoDateYYYYMMDD(p.tanggal_selesai, "Tanggal selesai", false);
+        if (tanggalMulai && tanggalSelesai && tanggalSelesai < tanggalMulai) {
+          throw new Error("Tanggal selesai tidak boleh lebih awal dari tanggal mulai.");
+        }
+        const includeInactive = Boolean(p.include_inactive);
+        const { data, error } = await sb.rpc("rpc_get_bk_attendances", {
+          p_inst_id: auth.institution_id,
+          p_actor_user_id: auth.user_id,
+          p_class_id: classId,
+          p_tanggal_mulai: tanggalMulai,
+          p_tanggal_selesai: tanggalSelesai,
+          p_include_inactive: includeInactive
+        });
+        if (error) throw new Error(error.message);
+        return jsonOk(Array.isArray(data) ? data : []);
+      }
+
+      case "save_bk_attendances": {
+        const auth = await requireAuth(sb, token);
+        requireAnyRole(auth, ["SERVER", "BK"]);
+        const academicYearId = validateEntityId(p.academic_year_id, "academic_year_id", true) as string;
+        const classId = validateEntityId(p.class_id, "class_id", true) as string;
+        const tanggal = validateIsoDateYYYYMMDD(p.tanggal, "Tanggal", true) as string;
+        const attendances = validateAttendanceRows(p.attendances, "Daftar absensi BK", true);
+        const { data, error } = await sb.rpc("rpc_save_bk_attendances", {
+          p_inst_id: auth.institution_id,
+          p_actor_user_id: auth.user_id,
+          p_actor_username: auth.username,
+          p_academic_year_id: academicYearId,
+          p_class_id: classId,
+          p_tanggal: tanggal,
+          p_attendances: attendances
+        });
+        if (error) throw new Error(error.message);
+        return jsonOk(data);
+      }
+
+      case "cancel_bk_attendance": {
+        const auth = await requireAuth(sb, token);
+        requireAnyRole(auth, ["SERVER", "BK"]);
+        const bkAttendanceId = validateEntityId(p.bk_attendance_id, "bk_attendance_id", true) as string;
+        const { data, error } = await sb.rpc("rpc_cancel_bk_attendance", {
+          p_inst_id: auth.institution_id,
+          p_actor_user_id: auth.user_id,
+          p_actor_username: auth.username,
+          p_bk_attendance_id: bkAttendanceId
+        });
+        if (error) throw new Error(error.message);
+        return jsonOk(data);
+      }
+
+      case "get_attendance_recap": {
+        const auth = await requireAuth(sb, token);
+        requireAnyRole(auth, ["SERVER", "BK", "WALI_KELAS"]);
+        const academicYearId = validateEntityId(p.academic_year_id, "academic_year_id", true) as string;
+        const classId = validateEntityId(p.class_id, "class_id", true) as string;
+        const tanggalMulai = validateIsoDateYYYYMMDD(p.tanggal_mulai, "Tanggal mulai", true) as string;
+        const tanggalSelesai = validateIsoDateYYYYMMDD(p.tanggal_selesai, "Tanggal selesai", true) as string;
+        if (tanggalSelesai < tanggalMulai) {
+          throw new Error("Tanggal selesai tidak boleh lebih awal dari tanggal mulai.");
+        }
+        const { data, error } = await sb.rpc("rpc_get_attendance_recap", {
+          p_inst_id: auth.institution_id,
+          p_actor_user_id: auth.user_id,
+          p_academic_year_id: academicYearId,
+          p_class_id: classId,
+          p_tanggal_mulai: tanggalMulai,
+          p_tanggal_selesai: tanggalSelesai
+        });
+        if (error) throw new Error(error.message);
+        return jsonOk(data);
       }
 
       default:
