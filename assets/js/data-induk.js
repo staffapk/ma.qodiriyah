@@ -723,27 +723,33 @@
           return true;
         });
 
-        // Hitung total jam per guru (hanya aktif)
-        const jamByTeacher = new Map();
-        for (const a of filteredTa) {
-          if (!a.is_active) continue;
-          const tid = String(a.teacher_user_id);
-          const cur = jamByTeacher.get(tid) || { name: a.teacher_name || a.teacher_username || tid, jam: 0, mapelCount: 0 };
-          cur.jam += (a.jam_per_minggu !== null && a.jam_per_minggu !== undefined && a.jam_per_minggu !== '') ? (Number(a.jam_per_minggu) || 0) : 0;
-          cur.mapelCount += 1;
-          jamByTeacher.set(tid, cur);
-        }
-        const rekapJamHtml = jamByTeacher.size
-          ? Array.from(jamByTeacher.values()).map(g => `
-              <div class="dist-item">
-                <div class="dist-head">
-                  <span>${esc(g.name)}</span>
-                  <span class="dist-count">${esc(g.jam)} JP</span>
+        // Hitung total jam per guru (hanya aktif, dan tidak menjumlahkan lintas semester)
+        const distinctAyIds = Array.from(new Set(filteredTa.filter(a => a.is_active).map(a => String(a.academic_year_id))));
+        let rekapJamHtml = '';
+        if (distinctAyIds.length > 1) {
+          rekapJamHtml = '<div class="muted">Pilih satu semester pada Filter Semester untuk menampilkan rekap Total Jam per Guru (jam dari semester berbeda tidak dijumlahkan).</div>';
+        } else {
+          const jamByTeacher = new Map();
+          for (const a of filteredTa) {
+            if (!a.is_active) continue;
+            const tid = String(a.teacher_user_id);
+            const cur = jamByTeacher.get(tid) || { name: a.teacher_name || a.teacher_username || tid, jam: 0, mapelCount: 0 };
+            cur.jam += (a.jam_per_minggu !== null && a.jam_per_minggu !== undefined && a.jam_per_minggu !== '') ? (Number(a.jam_per_minggu) || 0) : 0;
+            cur.mapelCount += 1;
+            jamByTeacher.set(tid, cur);
+          }
+          rekapJamHtml = jamByTeacher.size
+            ? Array.from(jamByTeacher.values()).map(g => `
+                <div class="dist-item">
+                  <div class="dist-head">
+                    <span>${esc(g.name)}</span>
+                    <span class="dist-count">${esc(g.jam)} JP</span>
+                  </div>
+                  <div class="muted" style="font-size:12px;">${esc(g.mapelCount)} penugasan aktif</div>
                 </div>
-                <div class="muted" style="font-size:12px;">${esc(g.mapelCount)} penugasan aktif</div>
-              </div>
-            `).join('')
-          : '<div class="muted">Belum ada data jam mengajar aktif pada filter ini.</div>';
+              `).join('')
+            : '<div class="muted">Belum ada data jam mengajar aktif pada filter ini.</div>';
+        }
 
         const rowsHtml = filteredTa.length
           ? filteredTa.map(a => `
@@ -771,7 +777,11 @@
         });
 
         const subjectsForForm = state.subjects.filter(s => s.is_active || (editing && editing.subject_id === s.subject_id));
-        const teachersForForm = state.staffList.filter(u => u.is_active !== false || (editing && editing.teacher_user_id === u.user_id));
+        const teachersForForm = state.staffList.filter(u => {
+          const isEditingTeacher = editing && String(editing.teacher_user_id) === String(u.user_id);
+          const hasGuruMapel = Array.isArray(u.roles) && u.roles.includes('GURU_MAPEL');
+          return (u.is_active !== false && hasGuruMapel) || isEditingTeacher;
+        });
 
         const copyPreviewHtml = state.copyPreview ? `
           <div class="card" style="background:#fff;margin-top:12px;">
@@ -957,6 +967,12 @@
           if (!state.enrollYear) {
             const activeY = state.academicYears.find(y => !!y.is_active);
             state.enrollYear = activeY ? String(activeY.nama || '') : (state.academicYears[0]?.nama || '');
+          }
+          if (!state.filterTaAyId) {
+            const activeY = state.academicYears.find(y => !!y.is_active);
+            if (activeY && activeY.academic_year_id) {
+              state.filterTaAyId = String(activeY.academic_year_id);
+            }
           }
           state.loading = false;
           state.error = '';

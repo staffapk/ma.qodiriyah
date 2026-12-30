@@ -63,6 +63,9 @@
       }
 
       const state = {
+        academicYears: [],
+        activeAcademicYearId: '',
+        selectedAyId: '',
         assignments: [],
         selectedKey: '', // `${academic_year_id}|${class_id}`
         students: [],
@@ -74,13 +77,22 @@
 
       function renderShell() {
         const activeAssignments = state.assignments.filter(a => a.is_active !== false);
-        const totalJam = activeAssignments.reduce((acc, a) => {
-          const j = a.jam_per_minggu;
-          return acc + (j !== null && j !== undefined && j !== '' ? Number(j) || 0 : 0);
-        }, 0);
+        const visibleAssignments = state.selectedAyId
+          ? activeAssignments.filter(a => String(a.academic_year_id) === String(state.selectedAyId))
+          : activeAssignments;
+
+        const distinctAyIds = Array.from(new Set(visibleAssignments.map(a => String(a.academic_year_id))));
+        const isSingleSemester = distinctAyIds.length <= 1;
+
+        const totalJam = isSingleSemester
+          ? visibleAssignments.reduce((acc, a) => {
+              const j = a.jam_per_minggu;
+              return acc + (j !== null && j !== undefined && j !== '' ? Number(j) || 0 : 0);
+            }, 0)
+          : null;
 
         const uniqueClasses = new Map();
-        for (const a of activeAssignments) {
+        for (const a of visibleAssignments) {
           const key = `${a.academic_year_id}|${a.class_id}`;
           if (!uniqueClasses.has(key)) {
             uniqueClasses.set(key, {
@@ -99,6 +111,24 @@
 
         const classList = Array.from(uniqueClasses.values());
 
+        const ayFilterHtml = state.academicYears.length
+          ? `
+            <div class="form-grid" style="margin-bottom:14px;">
+              <div>
+                <label for="ksFilterAy">Filter Semester</label>
+                <select id="ksFilterAy">
+                  <option value="" ${!state.selectedAyId ? 'selected' : ''}>Semua Semester</option>
+                  ${state.academicYears.map(y => `
+                    <option value="${esc(y.academic_year_id)}" ${String(state.selectedAyId) === String(y.academic_year_id) ? 'selected' : ''}>
+                      ${esc(`${y.nama} - Sem ${y.semester}${y.is_active ? ' (Aktif)' : ''}`)}
+                    </option>
+                  `).join('')}
+                </select>
+              </div>
+            </div>
+          `
+          : '';
+
         let bodyHtml = '';
         if (state.loading) {
           bodyHtml = renderStateBox('loading', 'Memuat tugas mengajar Anda...', 'Mohon tunggu sebentar.');
@@ -109,10 +139,13 @@
               <button type="button" class="btn btn-primary btn-sm" id="ksRetryBtn">Coba Lagi</button>
             </div>
           `;
-        } else if (!activeAssignments.length) {
-          bodyHtml = renderStateBox('empty', 'Belum ada tugas mengajar', 'Hubungi SERVER lembaga untuk pembagian mengajar.');
+        } else if (!visibleAssignments.length) {
+          bodyHtml = `
+            ${ayFilterHtml}
+            ${renderStateBox('empty', 'Belum ada tugas mengajar', 'Tidak ada tugas mengajar aktif pada semester yang dipilih.')}
+          `;
         } else {
-          const rowsHtml = activeAssignments.map(a => {
+          const rowsHtml = visibleAssignments.map(a => {
             const key = `${a.academic_year_id}|${a.class_id}`;
             const isSelected = state.selectedKey === key;
             return `
@@ -181,6 +214,7 @@
           }
 
           bodyHtml = `
+            ${ayFilterHtml}
             <div class="grid-stats">
               <div class="card" style="margin-bottom:0;">
                 <div class="muted">Total Kelas Diampu</div>
@@ -188,11 +222,12 @@
               </div>
               <div class="card" style="margin-bottom:0;">
                 <div class="muted">Total Tugas Mapel</div>
-                <div class="stat-val">${esc(activeAssignments.length)}</div>
+                <div class="stat-val">${esc(visibleAssignments.length)}</div>
               </div>
               <div class="card" style="margin-bottom:0;">
                 <div class="muted">Total Jam / Minggu</div>
-                <div class="stat-val">${esc(totalJam)} JP</div>
+                <div class="stat-val">${isSingleSemester ? `${esc(totalJam)} JP` : '-'}</div>
+                ${!isSingleSemester ? '<div class="muted" style="font-size:12px;">Pilih satu semester untuk menjumlahkan jam.</div>' : ''}
               </div>
             </div>
 
@@ -235,8 +270,18 @@
         state.error = '';
         renderShell();
         try {
-          const data = await callApi('list_teaching_assignments', {});
-          state.assignments = Array.isArray(data) ? data : [];
+          const [ayData, taData] = await Promise.all([
+            callApi('list_academic_years', {}),
+            callApi('list_teaching_assignments', {})
+          ]);
+          state.academicYears = Array.isArray(ayData) ? ayData : [];
+          const activeAy = state.academicYears.find(y => !!y.is_active) || null;
+          state.activeAcademicYearId = activeAy ? String(activeAy.academic_year_id) : '';
+          if (!state.selectedAyId && state.activeAcademicYearId) {
+            state.selectedAyId = state.activeAcademicYearId;
+          }
+
+          state.assignments = Array.isArray(taData) ? taData : [];
           // Jika guru punya peran ganda (mis. WALI_KELAS), untuk menu Kelas Saya
           // tampilkan tugas mengajar miliknya sendiri kecuali ia SERVER tanpa tugas.
           if (!isServer && session && session.user_id) {
@@ -277,6 +322,15 @@
         if (refreshBtn) refreshBtn.addEventListener('click', () => fetchAssignments());
         const retryBtn = container.querySelector('#ksRetryBtn');
         if (retryBtn) retryBtn.addEventListener('click', () => fetchAssignments());
+        const filterAy = container.querySelector('#ksFilterAy');
+        if (filterAy) {
+          filterAy.addEventListener('change', () => {
+            state.selectedAyId = filterAy.value;
+            state.selectedKey = '';
+            state.students = [];
+            renderShell();
+          });
+        }
         const closeBtn = container.querySelector('#ksCloseStudentsBtn');
         if (closeBtn) closeBtn.addEventListener('click', () => {
           state.selectedKey = '';
