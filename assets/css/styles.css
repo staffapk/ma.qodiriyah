@@ -412,3 +412,268 @@ th { background: #f8fafc; color: var(--navy); font-weight: 700; white-space: now
     flex-shrink: 0;
   }
 }
+
+/* Modul Absensi & Jurnal Mengajar (.aj-*) */
+.aj-compact-card {
+  padding: 14px 16px;
+}
+.aj-ay-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.aj-ay-field {
+  flex: 1;
+  min-width: 210px;
+}
+.aj-tabs {
+  flex-wrap: wrap;
+}
+.aj-tab-btn {
+  flex: 1 1 auto;
+  min-width: 112px;
+  font-size: 13px;
+  white-space: nowrap;
+}
+.aj-jam-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+.aj-edit-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.aj-list-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.aj-summary-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+}
+.aj-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  border: 1px solid var(--border);
+  background: #f8fafc;
+  color: var(--text);
+}
+.aj-chip-hadir { background: #dcfce7; border-color: #bbf7d0; color: #166534; }
+.aj-chip-sakit { background: #fef3c7; border-color: #fde68a; color: #92400e; }
+.aj-chip-izin  { background: #e0f2fe; border-color: #bae6fd; color: #075985; }
+.aj-chip-alpa  { background: #fee2e2; border-color: #fecaca; color: #991b1b; }
+.aj-chip-total { background: #f1f5f9; border-color: #cbd5e1; color: var(--navy); }
+
+.aj-student-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+}
+.aj-student-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: #fff;
+}
+.aj-student-info {
+  min-width: 180px;
+  flex: 1 1 200px;
+}
+.aj-student-name {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--navy);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.aj-student-num {
+  color: var(--muted);
+  font-weight: 500;
+  font-size: 12px;
+}
+.aj-student-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 3px;
+}
+.aj-student-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  flex: 1 1 280px;
+  justify-content: flex-end;
+}
+.aj-st-group {
+  display: inline-flex;
+  gap: 5px;
+}
+.aj-st-btn {
+  min-width: 40px;
+  min-height: 40px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #f8fafc;
+  color: var(--muted);
+  font-weight: 800;
+  font-size: 13px;
+  cursor: pointer;
+  transition: background .12s, color .12s, border-color .12s;
+}
+.aj-st-hadir.active { background: #15803d; border-color: #15803d; color: #fff; }
+.aj-st-sakit.active { background: #d97706; border-color: #d97706; color: #fff; }
+.aj-st-izin.active  { background: #0284c7; border-color: #0284c7; color: #fff; }
+.aj-st-alpa.active  { background: #dc2626; border-color: #dc2626; color: #fff; }
+
+.aj-ket-input {
+  width: 190px;
+  max-width: 100%;
+  padding: 8px 10px;
+  font-size: 13px;
+}
+.aj-save-bar {
+  margin-top: 16px;
+  display: flex;
+  justify-content: flex-end;
+}
+.aj-save-btn {
+  min-height: 44px;
+  padding: 10px 20px;
+}
+
+.aj-badge { font-weight: 700; }
+.aj-badge-hadir { background: #dcfce7; color: #166534; }
+.aj-badge-sakit { background: #fef3c7; color: #92400e; }
+.aj-badge-izin  { background: #e0f2fe; color: #075985; }
+.aj-badge-alpa  { background: #fee2e2; color: #991b1b; }
+.aj-badge-bolos { background: #ffedd5; color: #9a3412; }
+.aj-badge-warn  { background: #fef08a; color: #854d0e; }
+.aj-badge-muted { background: #e2e8f0; color: #475569; }
+
+.aj-journal-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.aj-journal-card {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 14px;
+  background: #fff;
+}
+.aj-journal-inactive {
+  opacity: .72;
+  background: #f8fafc;
+}
+.aj-row-inactive {
+  opacity: .6;
+}
+.aj-jc-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.aj-jc-title {
+  font-weight: 700;
+  color: var(--navy);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.aj-jc-sub {
+  font-size: 13px;
+  color: var(--muted);
+  margin-top: 3px;
+}
+.aj-jc-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.aj-jc-materi {
+  margin-top: 8px;
+  font-size: 14px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.aj-filter-end {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.aj-check-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-weight: 500;
+  margin: 0;
+  cursor: pointer;
+}
+.aj-check-label input {
+  width: auto;
+}
+.aj-detail-tr td {
+  background: #f8fafc;
+  padding: 12px;
+}
+.aj-detail-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 14px;
+}
+
+@media (max-width: 640px) {
+  .aj-student-controls {
+    width: 100%;
+    justify-content: space-between;
+  }
+  .aj-st-group {
+    width: 100%;
+    justify-content: space-between;
+  }
+  .aj-st-btn {
+    flex: 1;
+    min-height: 44px;
+  }
+  .aj-ket-input {
+    width: 100%;
+  }
+  .aj-save-btn {
+    width: 100%;
+  }
+  .aj-tab-btn {
+    font-size: 12px;
+    padding: 8px 10px;
+  }
+}
