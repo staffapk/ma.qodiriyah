@@ -87,6 +87,10 @@
     return `<div class="alert ${cls}" role="alert">${esc(message)}</div>`;
   }
 
+  function defaultStatusFromBk(bkStatus) {
+    return bkStatus === 'Sakit' || bkStatus === 'Izin' ? bkStatus : 'Hadir';
+  }
+
   function statusBadgeClass(status) {
     switch (String(status || '')) {
       case 'Hadir': return 'aj-badge-hadir';
@@ -1227,6 +1231,7 @@
             const nextStatus = btn.dataset.jfStatus;
             if (!jf.students[idx]) return;
             jf.students[idx].status = nextStatus;
+            jf.students[idx].status_manual = true;
             const group = btn.parentElement;
             if (group) {
               group.querySelectorAll('.aj-st-btn').forEach(b => {
@@ -1242,7 +1247,10 @@
         container.querySelectorAll('[data-jf-ket-idx]').forEach(inp => {
           inp.oninput = () => {
             const idx = Number(inp.dataset.jfKetIdx);
-            if (jf.students[idx]) jf.students[idx].keterangan = inp.value;
+            if (jf.students[idx]) {
+              jf.students[idx].keterangan = inp.value;
+              jf.students[idx].ket_manual = true;
+            }
           };
         });
 
@@ -1738,8 +1746,10 @@
               student_id: st.student_id,
               nis: st.nis,
               nama: st.nama,
-              status: prev ? prev.status : 'Hadir',
+              status: prev ? prev.status : defaultStatusFromBk(st.bk_status),
               keterangan: prev ? (prev.keterangan || '') : '',
+              status_manual: !!prev,
+              ket_manual: !!prev,
               bk_status: st.bk_status || null,
               bk_keterangan: st.bk_keterangan || null,
               is_existing_only: false
@@ -1755,6 +1765,8 @@
                 nama: prev.nama || sid,
                 status: prev.status || 'Hadir',
                 keterangan: prev.keterangan || '',
+                status_manual: true,
+                ket_manual: true,
                 bk_status: null,
                 bk_keterangan: null,
                 is_existing_only: true
@@ -1772,6 +1784,8 @@
             nama: prev.nama || prev.student_id,
             status: prev.status || 'Hadir',
             keterangan: prev.keterangan || '',
+            status_manual: true,
+            ket_manual: true,
             bk_status: null,
             bk_keterangan: null,
             is_existing_only: false
@@ -1794,6 +1808,8 @@
             prevMap.set(st.student_id, {
               status: st.status,
               keterangan: st.keterangan,
+              status_manual: !!st.status_manual,
+              ket_manual: !!st.ket_manual,
               is_existing_only: st.is_existing_only,
               nis: st.nis,
               nama: st.nama
@@ -1816,12 +1832,16 @@
           const next = list.map(st => {
             seen.add(st.student_id);
             const prev = prevMap.get(st.student_id);
+            const keepStatus = !!(prev && prev.status_manual);
+            const keepKet = !!(prev && prev.ket_manual);
             return {
               student_id: st.student_id,
               nis: st.nis,
               nama: st.nama,
-              status: prev ? prev.status : 'Hadir',
-              keterangan: prev ? prev.keterangan : '',
+              status: keepStatus ? prev.status : defaultStatusFromBk(st.bk_status),
+              keterangan: keepKet ? prev.keterangan : '',
+              status_manual: keepStatus,
+              ket_manual: keepKet,
               bk_status: st.bk_status || null,
               bk_keterangan: st.bk_keterangan || null,
               is_existing_only: false
@@ -1836,6 +1856,8 @@
                   nama: prev.nama,
                   status: prev.status,
                   keterangan: prev.keterangan,
+                  status_manual: prev.status_manual,
+                  ket_manual: prev.ket_manual,
                   bk_status: null,
                   bk_keterangan: null,
                   is_existing_only: true
