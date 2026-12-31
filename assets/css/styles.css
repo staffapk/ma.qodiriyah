@@ -677,3 +677,208 @@ th { background: #f8fafc; color: var(--navy); font-weight: 700; white-space: now
     padding: 8px 10px;
   }
 }
+
+/* Modul Jadwal Pelajaran (.jp-*) */
+.jp-mt-10 { margin-top: 10px; }
+.jp-mt-12 { margin-top: 12px; }
+.jp-col-span-2 { grid-column: span 2; }
+.jp-filter-grid { align-items: end; }
+.jp-filter-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.jp-inline-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.jp-inline-checks {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+.jp-save-bar {
+  margin-top: 14px;
+  display: flex;
+  justify-content: flex-end;
+}
+.jp-save-btn {
+  min-height: 44px;
+  padding: 10px 20px;
+}
+.jp-subtabs { margin-bottom: 0; }
+
+.jp-day-group {
+  margin-bottom: 18px;
+}
+.jp-day-group:last-child { margin-bottom: 0; }
+.jp-day-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 8px;
+  margin-bottom: 10px;
+  border-bottom: 1px solid var(--border);
+  color: var(--navy);
+}
+.jp-card-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.jp-item-card {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px 14px;
+  background: #fff;
+}
+.jp-item-inactive {
+  opacity: .68;
+  background: #f8fafc;
+}
+.jp-item-break {
+  background: #fffbeb;
+  border-color: #fde68a;
+}
+.jp-item-conflict {
+  border-color: #f87171;
+  background: #fef2f2;
+}
+.jp-item-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.jp-item-time {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--teal);
+  margin-bottom: 2px;
+}
+.jp-item-title {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--navy);
+  word-break: break-word;
+}
+.jp-item-sub {
+  font-size: 13px;
+  color: var(--text);
+  margin-top: 3px;
+  word-break: break-word;
+}
+.jp-item-meta {
+  font-size: 12px;
+  color: var(--muted);
+  margin-top: 3px;
+}
+.jp-badge-group {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.jp-badge-ok { background: #dcfce7; color: #166534; }
+.jp-badge-warn { background: #fef3c7; color: #92400e; }
+.jp-badge-danger { background: #fee2e2; color: #991b1b; }
+.jp-badge-muted { background: #e2e8f0; color: #475569; }
+
+.jp-item-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border);
+}
+
+.jp-alert-warn {
+  background: #fef3c7;
+  color: #92400e;
+  border: 1px solid #fde68a;
+}
+.jp-warning-box {
+  background: #fffbeb;
+  border: 1px solid #f59e0b;
+  color: #92400e;
+  border-radius: 10px;
+  padding: 12px 14px;
+  margin-bottom: 14px;
+  font-size: 13px;
+}
+.jp-warning-title {
+  font-weight: 700;
+  margin-bottom: 4px;
+}
+.jp-warning-meta {
+  font-size: 12px;
+  margin-bottom: 4px;
+}
+.jp-warning-list {
+  margin: 4px 0 0 18px;
+  padding: 0;
+}
+
+.jp-conflict-box {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #fee2e2;
+  color: #991b1b;
+  font-size: 12px;
+}
+.jp-conflict-box ul {
+  margin: 4px 0 0 16px;
+  padding: 0;
+}
+
+.jp-days-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  gap: 8px;
+  margin-top: 10px;
+}
+.jp-day-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: #f8fafc;
+  cursor: pointer;
+  margin: 0;
+  font-weight: 600;
+  min-height: 44px;
+}
+.jp-day-check input { width: auto; }
+
+.jp-modal-lg {
+  max-width: 560px;
+  max-height: 90vh;
+  overflow: auto;
+}
+.jp-modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 14px;
+}
+
+@media (max-width: 640px) {
+  .jp-col-span-2 { grid-column: span 1; }
+  .jp-save-btn { width: 100%; }
+  .jp-filter-actions { width: 100%; }
+  .jp-filter-actions .btn { flex: 1; min-height: 40px; }
+  .jp-item-actions .btn { flex: 1; min-height: 38px; }
+  .jp-modal-actions .btn { flex: 1; min-height: 42px; }
+}
+
