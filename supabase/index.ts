@@ -1909,6 +1909,44 @@ Deno.serve(async (req) => {
         return jsonOk(Array.isArray(data) ? data : []);
       }
 
+      // Helper dropdown khusus Modul Jadwal Pelajaran (tidak mengubah hak akses action lama)
+      case "get_jadwal_semesters": {
+        const auth = await requireAuth(sb, token);
+        requireAnyRole(auth, ["SERVER", "WAKA_KURIKULUM", "KEPALA_SEKOLAH", "BK", "GURU_PIKET", "WALI_KELAS", "GURU_MAPEL"]);
+        const { data, error } = await sb.rpc("rpc_get_jadwal_semesters", {
+          p_inst_id: auth.institution_id,
+          p_actor_user_id: auth.user_id
+        });
+        if (error) throwJadwalRpcError(error, "get_jadwal_semesters");
+        return jsonOk(Array.isArray(data) ? data : []);
+      }
+
+      case "get_jadwal_classes": {
+        const auth = await requireAuth(sb, token);
+        requireAnyRole(auth, ["SERVER", "WAKA_KURIKULUM", "KEPALA_SEKOLAH", "BK", "GURU_PIKET", "WALI_KELAS"]);
+        const academicYearId = validateEntityId(p.academic_year_id, "academic_year_id", true) as string;
+        const { data, error } = await sb.rpc("rpc_get_jadwal_classes", {
+          p_inst_id: auth.institution_id,
+          p_actor_user_id: auth.user_id,
+          p_academic_year_id: academicYearId
+        });
+        if (error) throwJadwalRpcError(error, "get_jadwal_classes");
+        return jsonOk(Array.isArray(data) ? data : []);
+      }
+
+      case "get_jadwal_assignments": {
+        const auth = await requireAuth(sb, token);
+        requireAnyRole(auth, ["SERVER", "WAKA_KURIKULUM"]);
+        const academicYearId = validateEntityId(p.academic_year_id, "academic_year_id", true) as string;
+        const { data, error } = await sb.rpc("rpc_get_jadwal_assignments", {
+          p_inst_id: auth.institution_id,
+          p_actor_user_id: auth.user_id,
+          p_academic_year_id: academicYearId
+        });
+        if (error) throwJadwalRpcError(error, "get_jadwal_assignments");
+        return jsonOk(Array.isArray(data) ? data : []);
+      }
+
       default:
         return jsonErr("Action tidak dikenal.", "UNKNOWN_ACTION");
     }
