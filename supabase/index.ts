@@ -17,6 +17,8 @@ const MAX_TEXT_LENGTH = 2000;
 const MAX_SHORT_TEXT_LENGTH = 500;
 const MAX_ATTENDANCE_ROWS = 500;
 const ABSENSI_DB_ERROR_MSG = "Terjadi kesalahan saat memproses data absensi. Silakan coba lagi.";
+const JADWAL_DB_ERROR_MSG = "Terjadi kesalahan saat memproses data jadwal pelajaran. Silakan coba lagi.";
+const MAX_LABEL_LENGTH = 100;
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -210,6 +212,115 @@ function throwAbsensiRpcError(error: { code?: string; message?: string }, contex
   const e = new Error(ABSENSI_DB_ERROR_MSG);
   (e as { code?: string }).code = "DB_ERROR";
   throw e;
+}
+
+// Helper validasi & penanganan error khusus Modul Jadwal Pelajaran
+function throwJadwalRpcError(error: { code?: string; message?: string }, context: string): never {
+  if (error.code === "P0001") {
+    const e = new Error(error.message || JADWAL_DB_ERROR_MSG);
+    (e as { code?: string }).code = "P0001";
+    throw e;
+  }
+  console.error(`[jadwal_pelajaran:${context}]`, error);
+  const e = new Error(JADWAL_DB_ERROR_MSG);
+  (e as { code?: string }).code = "DB_ERROR";
+  throw e;
+}
+
+function validateDayOfWeek(val: unknown, label: string, required = true): number | null {
+  if (val === undefined || val === null || (typeof val === "string" && val.trim() === "")) {
+    if (required) throw new Error(`${label} wajib diisi.`);
+    return null;
+  }
+  if (typeof val === "boolean" || (typeof val !== "number" && typeof val !== "string")) {
+    throw new Error(`${label} harus berupa bilangan bulat 1 (Senin) sampai 7 (Minggu).`);
+  }
+  const num = Number(val);
+  if (!Number.isInteger(num) || num < 1 || num > 7) {
+    throw new Error(`${label} harus berupa bilangan bulat 1 (Senin) sampai 7 (Minggu).`);
+  }
+  return num;
+}
+
+function validateSingleJamKe(val: unknown, label: string, required = true): number | null {
+  if (val === undefined || val === null || (typeof val === "string" && val.trim() === "")) {
+    if (required) throw new Error(`${label} wajib diisi.`);
+    return null;
+  }
+  if (typeof val === "boolean" || (typeof val !== "number" && typeof val !== "string")) {
+    throw new Error(`${label} harus berupa bilangan bulat 1–20.`);
+  }
+  const num = Number(val);
+  if (!Number.isInteger(num) || num < 1 || num > 20) {
+    throw new Error(`${label} harus berupa bilangan bulat 1–20.`);
+  }
+  return num;
+}
+
+function validateScheduleJamRange(mulaiRaw: unknown, selesaiRaw: unknown): { jamMulai: number; jamSelesai: number } {
+  const jamMulai = validateSingleJamKe(mulaiRaw, "Jam ke mulai", true) as number;
+  const jamSelesai = validateSingleJamKe(selesaiRaw, "Jam ke selesai", true) as number;
+  if (jamSelesai < jamMulai) {
+    throw new Error("Jam ke selesai tidak boleh lebih kecil dari jam ke mulai.");
+  }
+  return { jamMulai, jamSelesai };
+}
+
+function validateTimeHHMM(val: unknown, label: string, required = true): string | null {
+  if (val === undefined || val === null) {
+    if (required) throw new Error(`${label} wajib diisi.`);
+    return null;
+  }
+  if (typeof val !== "string") {
+    throw new Error(`${label} harus berupa teks berformat HH:MM.`);
+  }
+  const s = val.trim();
+  if (!s) {
+    if (required) throw new Error(`${label} wajib diisi.`);
+    return null;
+  }
+  const m = s.match(/^(\d{2}):(\d{2})$/);
+  if (!m) throw new Error(`${label} harus berformat HH:MM.`);
+  const h = parseInt(m[1], 10);
+  const mi = parseInt(m[2], 10);
+  if (h < 0 || h > 23 || mi < 0 || mi > 59) {
+    throw new Error(`${label} bukan waktu yang valid (00:00–23:59).`);
+  }
+  return s;
+}
+
+function validateSchoolDaysArray(raw: unknown): Array<{ day_of_week: number; is_active: boolean }> {
+  if (!Array.isArray(raw) || raw.length === 0) {
+    throw new Error("Daftar hari belajar wajib berupa array yang tidak kosong.");
+  }
+  if (raw.length > 7) {
+    throw new Error("Daftar hari belajar maksimal 7 hari.");
+  }
+  const seen = new Set<number>();
+  const normalized: Array<{ day_of_week: number; is_active: boolean }> = [];
+  for (let i = 0; i < raw.length; i++) {
+    const item = raw[i];
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+      throw new Error(`Item hari belajar ke-${i + 1} tidak valid.`);
+    }
+    const r = item as Record<string, unknown>;
+    const dow = validateDayOfWeek(r.day_of_week, `day_of_week item ke-${i + 1}`, true) as number;
+    if (seen.has(dow)) {
+      throw new Error(`Hari ke-${dow} tidak boleh duplikat dalam daftar.`);
+    }
+    seen.add(dow);
+    if (typeof r.is_active !== "boolean") {
+      throw new Error(`is_active untuk hari ke-${dow} harus berupa boolean (true/false).`);
+    }
+    normalized.push({ day_of_week: dow, is_active: r.is_active });
+  }
+  return normalized;
+}
+
+function isoDateDiffDays(startIso: string, endIso: string): number {
+  const [sy, sm, sd] = startIso.split("-").map(Number);
+  const [ey, em, ed] = endIso.split("-").map(Number);
+  return Math.round((Date.UTC(ey, em - 1, ed) - Date.UTC(sy, sm - 1, sd)) / 86400000);
 }
 
 function validateAttendanceRows(raw: unknown, label: string, required: boolean) {
@@ -1497,6 +1608,305 @@ Deno.serve(async (req) => {
         });
         if (error) throwAbsensiRpcError(error, "get_attendance_recap");
         return jsonOk(data);
+      }
+
+      // =========================================================================
+      // TAHAP 2: MODUL JADWAL PELAJARAN
+      // - Identitas & peran diambil dari sesi di server (requireAuth)
+      // - Memanggil fungsi rpc_* di jadwal_pelajaran.sql dengan service_role
+      // =========================================================================
+
+      case "get_school_days": {
+        const auth = await requireAuth(sb, token);
+        requireAnyRole(auth, ["SERVER", "WAKA_KURIKULUM", "KEPALA_SEKOLAH", "BK", "GURU_PIKET", "WALI_KELAS", "GURU_MAPEL"]);
+        const { data, error } = await sb.rpc("rpc_get_school_days", {
+          p_inst_id: auth.institution_id,
+          p_actor_user_id: auth.user_id
+        });
+        if (error) throwJadwalRpcError(error, "get_school_days");
+        return jsonOk(Array.isArray(data) ? data : []);
+      }
+
+      case "save_school_days": {
+        const auth = await requireAuth(sb, token);
+        requireRole(auth, "SERVER");
+        const days = validateSchoolDaysArray(p.days);
+        const { data, error } = await sb.rpc("rpc_save_school_days", {
+          p_inst_id: auth.institution_id,
+          p_actor_user_id: auth.user_id,
+          p_actor_username: auth.username,
+          p_days: days
+        });
+        if (error) throwJadwalRpcError(error, "save_school_days");
+        return jsonOk(data);
+      }
+
+      case "get_school_holidays": {
+        const auth = await requireAuth(sb, token);
+        requireAnyRole(auth, ["SERVER", "WAKA_KURIKULUM", "KEPALA_SEKOLAH", "BK", "GURU_PIKET", "WALI_KELAS", "GURU_MAPEL"]);
+        const tanggalMulai = validateIsoDateYYYYMMDD(p.tanggal_mulai, "Tanggal mulai", false);
+        const tanggalSelesai = validateIsoDateYYYYMMDD(p.tanggal_selesai, "Tanggal selesai", false);
+        if (tanggalMulai && tanggalSelesai && tanggalSelesai < tanggalMulai) {
+          throw new Error("Tanggal selesai tidak boleh lebih awal dari tanggal mulai.");
+        }
+        const includeInactive = validateOptionalBoolean(p.include_inactive, "include_inactive", false);
+        const { data, error } = await sb.rpc("rpc_get_school_holidays", {
+          p_inst_id: auth.institution_id,
+          p_actor_user_id: auth.user_id,
+          p_tanggal_mulai: tanggalMulai,
+          p_tanggal_selesai: tanggalSelesai,
+          p_include_inactive: includeInactive
+        });
+        if (error) throwJadwalRpcError(error, "get_school_holidays");
+        return jsonOk(Array.isArray(data) ? data : []);
+      }
+
+      case "save_school_holiday": {
+        const auth = await requireAuth(sb, token);
+        requireRole(auth, "SERVER");
+        const holidayId = validateEntityId(p.holiday_id, "holiday_id", false);
+        const tanggalMulai = validateIsoDateYYYYMMDD(p.tanggal_mulai, "Tanggal mulai libur", true) as string;
+        const tanggalSelesai = (validateIsoDateYYYYMMDD(p.tanggal_selesai, "Tanggal selesai libur", false) ?? tanggalMulai) as string;
+        if (tanggalSelesai < tanggalMulai) {
+          throw new Error("Tanggal selesai libur tidak boleh lebih awal dari tanggal mulai.");
+        }
+        const keterangan = validateBoundedText(p.keterangan, "Keterangan hari libur", MAX_SHORT_TEXT_LENGTH, true) as string;
+        const isActive = validateOptionalBoolean(p.is_active, "is_active", true);
+        const { data, error } = await sb.rpc("rpc_save_school_holiday", {
+          p_inst_id: auth.institution_id,
+          p_actor_user_id: auth.user_id,
+          p_actor_username: auth.username,
+          p_holiday_id: holidayId,
+          p_tanggal_mulai: tanggalMulai,
+          p_tanggal_selesai: tanggalSelesai,
+          p_keterangan: keterangan,
+          p_is_active: isActive
+        });
+        if (error) throwJadwalRpcError(error, "save_school_holiday");
+        return jsonOk(data);
+      }
+
+      case "cancel_school_holiday": {
+        const auth = await requireAuth(sb, token);
+        requireRole(auth, "SERVER");
+        const holidayId = validateEntityId(p.holiday_id, "holiday_id", true) as string;
+        const { data, error } = await sb.rpc("rpc_cancel_school_holiday", {
+          p_inst_id: auth.institution_id,
+          p_actor_user_id: auth.user_id,
+          p_actor_username: auth.username,
+          p_holiday_id: holidayId
+        });
+        if (error) throwJadwalRpcError(error, "cancel_school_holiday");
+        return jsonOk(data);
+      }
+
+      case "get_lesson_periods": {
+        const auth = await requireAuth(sb, token);
+        requireAnyRole(auth, ["SERVER", "WAKA_KURIKULUM", "KEPALA_SEKOLAH", "BK", "GURU_PIKET", "WALI_KELAS", "GURU_MAPEL"]);
+        const dayOfWeek = validateDayOfWeek(p.day_of_week, "Hari (day_of_week)", false);
+        const includeInactive = validateOptionalBoolean(p.include_inactive, "include_inactive", false);
+        const { data, error } = await sb.rpc("rpc_get_lesson_periods", {
+          p_inst_id: auth.institution_id,
+          p_actor_user_id: auth.user_id,
+          p_day_of_week: dayOfWeek,
+          p_include_inactive: includeInactive
+        });
+        if (error) throwJadwalRpcError(error, "get_lesson_periods");
+        return jsonOk(Array.isArray(data) ? data : []);
+      }
+
+      case "save_lesson_period": {
+        const auth = await requireAuth(sb, token);
+        requireRole(auth, "SERVER");
+        const lessonPeriodId = validateEntityId(p.lesson_period_id, "lesson_period_id", false);
+        const dayOfWeek = validateDayOfWeek(p.day_of_week, "Hari (day_of_week)", true) as number;
+        const isBreak = validateOptionalBoolean(p.is_break, "is_break", false);
+        const jamKe = isBreak ? null : (validateSingleJamKe(p.jam_ke, "Nomor jam pelajaran", true) as number);
+        const label = validateBoundedText(p.label, "Label jam pelajaran", MAX_LABEL_LENGTH, false);
+        const waktuMulai = validateTimeHHMM(p.waktu_mulai, "Waktu mulai", true) as string;
+        const waktuSelesai = validateTimeHHMM(p.waktu_selesai, "Waktu selesai", true) as string;
+        if (waktuSelesai <= waktuMulai) {
+          throw new Error("Waktu selesai harus lebih besar dari waktu mulai.");
+        }
+        const isActive = validateOptionalBoolean(p.is_active, "is_active", true);
+        const { data, error } = await sb.rpc("rpc_save_lesson_period", {
+          p_inst_id: auth.institution_id,
+          p_actor_user_id: auth.user_id,
+          p_actor_username: auth.username,
+          p_lesson_period_id: lessonPeriodId,
+          p_day_of_week: dayOfWeek,
+          p_is_break: isBreak,
+          p_jam_ke: jamKe,
+          p_label: label,
+          p_waktu_mulai: waktuMulai,
+          p_waktu_selesai: waktuSelesai,
+          p_is_active: isActive
+        });
+        if (error) throwJadwalRpcError(error, "save_lesson_period");
+        return jsonOk(data);
+      }
+
+      case "cancel_lesson_period": {
+        const auth = await requireAuth(sb, token);
+        requireRole(auth, "SERVER");
+        const lessonPeriodId = validateEntityId(p.lesson_period_id, "lesson_period_id", true) as string;
+        const { data, error } = await sb.rpc("rpc_cancel_lesson_period", {
+          p_inst_id: auth.institution_id,
+          p_actor_user_id: auth.user_id,
+          p_actor_username: auth.username,
+          p_lesson_period_id: lessonPeriodId
+        });
+        if (error) throwJadwalRpcError(error, "cancel_lesson_period");
+        return jsonOk(data);
+      }
+
+      case "get_schedules": {
+        const auth = await requireAuth(sb, token);
+        requireAnyRole(auth, ["SERVER", "BK", "GURU_PIKET", "WAKA_KURIKULUM", "KEPALA_SEKOLAH", "WALI_KELAS", "GURU_MAPEL"]);
+        const academicYearId = validateEntityId(p.academic_year_id, "academic_year_id", true) as string;
+        const classId = validateEntityId(p.class_id, "class_id", false);
+        const teacherUserId = validateEntityId(p.teacher_user_id, "teacher_user_id", false);
+        const dayOfWeek = validateDayOfWeek(p.day_of_week, "Hari (day_of_week)", false);
+        const effectiveOn = validateIsoDateYYYYMMDD(p.effective_on, "Tanggal efektif", false);
+        const includeInactive = validateOptionalBoolean(p.include_inactive, "include_inactive", false);
+        const { data, error } = await sb.rpc("rpc_get_schedules", {
+          p_inst_id: auth.institution_id,
+          p_actor_user_id: auth.user_id,
+          p_academic_year_id: academicYearId,
+          p_class_id: classId,
+          p_teacher_user_id: teacherUserId,
+          p_day_of_week: dayOfWeek,
+          p_effective_on: effectiveOn,
+          p_include_inactive: includeInactive
+        });
+        if (error) throwJadwalRpcError(error, "get_schedules");
+        return jsonOk(Array.isArray(data) ? data : []);
+      }
+
+      case "save_schedule": {
+        const auth = await requireAuth(sb, token);
+        requireAnyRole(auth, ["SERVER", "WAKA_KURIKULUM"]);
+        const academicYearId = validateEntityId(p.academic_year_id, "academic_year_id", true) as string;
+        const dayOfWeek = validateDayOfWeek(p.day_of_week, "Hari (day_of_week)", true) as number;
+        const { jamMulai, jamSelesai } = validateScheduleJamRange(p.jam_mulai, p.jam_selesai);
+        const assignmentId = validateEntityId(p.assignment_id, "assignment_id", true) as string;
+        const berlakuMulai = validateIsoDateYYYYMMDD(p.berlaku_mulai, "Tanggal berlaku mulai", true) as string;
+        const berlakuSampai = validateIsoDateYYYYMMDD(p.berlaku_sampai, "Tanggal berlaku sampai", false);
+        if (berlakuSampai && berlakuSampai < berlakuMulai) {
+          throw new Error("Tanggal berlaku sampai tidak boleh lebih awal dari berlaku mulai.");
+        }
+        const { data, error } = await sb.rpc("rpc_save_schedule", {
+          p_inst_id: auth.institution_id,
+          p_actor_user_id: auth.user_id,
+          p_actor_username: auth.username,
+          p_academic_year_id: academicYearId,
+          p_day_of_week: dayOfWeek,
+          p_jam_mulai: jamMulai,
+          p_jam_selesai: jamSelesai,
+          p_assignment_id: assignmentId,
+          p_berlaku_mulai: berlakuMulai,
+          p_berlaku_sampai: berlakuSampai
+        });
+        if (error) throwJadwalRpcError(error, "save_schedule");
+        return jsonOk(data);
+      }
+
+      case "end_schedule": {
+        const auth = await requireAuth(sb, token);
+        requireAnyRole(auth, ["SERVER", "WAKA_KURIKULUM"]);
+        const scheduleId = validateEntityId(p.schedule_id, "schedule_id", true) as string;
+        const berlakuSampai = validateIsoDateYYYYMMDD(p.berlaku_sampai, "Tanggal berakhir", true) as string;
+        const { data, error } = await sb.rpc("rpc_end_schedule", {
+          p_inst_id: auth.institution_id,
+          p_actor_user_id: auth.user_id,
+          p_actor_username: auth.username,
+          p_schedule_id: scheduleId,
+          p_berlaku_sampai: berlakuSampai
+        });
+        if (error) throwJadwalRpcError(error, "end_schedule");
+        return jsonOk(data);
+      }
+
+      case "cancel_schedule": {
+        const auth = await requireAuth(sb, token);
+        requireAnyRole(auth, ["SERVER", "WAKA_KURIKULUM"]);
+        const scheduleId = validateEntityId(p.schedule_id, "schedule_id", true) as string;
+        const { data, error } = await sb.rpc("rpc_cancel_schedule", {
+          p_inst_id: auth.institution_id,
+          p_actor_user_id: auth.user_id,
+          p_actor_username: auth.username,
+          p_schedule_id: scheduleId
+        });
+        if (error) throwJadwalRpcError(error, "cancel_schedule");
+        return jsonOk(data);
+      }
+
+      case "replace_schedule": {
+        const auth = await requireAuth(sb, token);
+        requireAnyRole(auth, ["SERVER", "WAKA_KURIKULUM"]);
+        const oldScheduleId = validateEntityId(p.old_schedule_id, "old_schedule_id", true) as string;
+        const tanggalEfektif = validateIsoDateYYYYMMDD(p.tanggal_efektif, "Tanggal efektif perubahan", true) as string;
+        const dayOfWeek = validateDayOfWeek(p.day_of_week, "Hari (day_of_week)", true) as number;
+        const { jamMulai, jamSelesai } = validateScheduleJamRange(p.jam_mulai, p.jam_selesai);
+        const assignmentId = validateEntityId(p.assignment_id, "assignment_id", true) as string;
+        const berlakuSampai = validateIsoDateYYYYMMDD(p.berlaku_sampai, "Tanggal berlaku sampai", false);
+        if (berlakuSampai && berlakuSampai < tanggalEfektif) {
+          throw new Error("Tanggal berlaku sampai tidak boleh lebih awal dari tanggal efektif.");
+        }
+        const { data, error } = await sb.rpc("rpc_replace_schedule", {
+          p_inst_id: auth.institution_id,
+          p_actor_user_id: auth.user_id,
+          p_actor_username: auth.username,
+          p_old_schedule_id: oldScheduleId,
+          p_tanggal_efektif: tanggalEfektif,
+          p_day_of_week: dayOfWeek,
+          p_jam_mulai: jamMulai,
+          p_jam_selesai: jamSelesai,
+          p_assignment_id: assignmentId,
+          p_berlaku_sampai: berlakuSampai
+        });
+        if (error) throwJadwalRpcError(error, "replace_schedule");
+        return jsonOk(data);
+      }
+
+      case "get_teacher_schedule_on_date": {
+        const auth = await requireAuth(sb, token);
+        requireAnyRole(auth, ["SERVER", "BK", "GURU_PIKET", "WAKA_KURIKULUM", "KEPALA_SEKOLAH", "WALI_KELAS", "GURU_MAPEL"]);
+        const tanggal = validateIsoDateYYYYMMDD(p.tanggal, "Tanggal", true) as string;
+        const teacherUserId = validateEntityId(p.teacher_user_id, "teacher_user_id", false);
+        const { data, error } = await sb.rpc("rpc_get_teacher_schedule_on_date", {
+          p_inst_id: auth.institution_id,
+          p_actor_user_id: auth.user_id,
+          p_tanggal: tanggal,
+          p_teacher_user_id: teacherUserId
+        });
+        if (error) throwJadwalRpcError(error, "get_teacher_schedule_on_date");
+        return jsonOk(data);
+      }
+
+      case "get_unfilled_journals": {
+        const auth = await requireAuth(sb, token);
+        requireAnyRole(auth, ["SERVER", "WAKA_KURIKULUM", "BK", "KEPALA_SEKOLAH", "WALI_KELAS"]);
+        const tanggalMulai = validateIsoDateYYYYMMDD(p.tanggal_mulai, "Tanggal mulai", true) as string;
+        const tanggalSelesai = validateIsoDateYYYYMMDD(p.tanggal_selesai, "Tanggal selesai", true) as string;
+        if (tanggalSelesai < tanggalMulai) {
+          throw new Error("Tanggal selesai tidak boleh lebih awal dari tanggal mulai.");
+        }
+        if (isoDateDiffDays(tanggalMulai, tanggalSelesai) > 366) {
+          throw new Error("Rentang tanggal maksimal 366 hari per permintaan.");
+        }
+        const classId = validateEntityId(p.class_id, "class_id", false);
+        const academicYearId = validateEntityId(p.academic_year_id, "academic_year_id", false);
+        const { data, error } = await sb.rpc("rpc_get_unfilled_journals", {
+          p_inst_id: auth.institution_id,
+          p_actor_user_id: auth.user_id,
+          p_tanggal_mulai: tanggalMulai,
+          p_tanggal_selesai: tanggalSelesai,
+          p_class_id: classId,
+          p_academic_year_id: academicYearId
+        });
+        if (error) throwJadwalRpcError(error, "get_unfilled_journals");
+        return jsonOk(Array.isArray(data) ? data : []);
       }
 
       default:
