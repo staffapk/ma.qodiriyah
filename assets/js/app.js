@@ -195,6 +195,17 @@
     if (isServer || hasRole('GURU_MAPEL') || hasRole('BK') || hasRole('WALI_KELAS')) {
       pages.push({ id: 'absensi-jurnal', label: 'Absensi & Jurnal' });
     }
+    if (
+      isServer ||
+      hasRole('WAKA_KURIKULUM') ||
+      hasRole('KEPALA_SEKOLAH') ||
+      hasRole('BK') ||
+      hasRole('GURU_PIKET') ||
+      hasRole('WALI_KELAS') ||
+      hasRole('GURU_MAPEL')
+    ) {
+      pages.push({ id: 'jadwal-pelajaran', label: 'Jadwal Pelajaran' });
+    }
     pages.push({ id: 'permissions', label: 'Matriks Izin' });
     pages.push({ id: 'profile', label: 'Profil' });
     return pages;
@@ -263,6 +274,7 @@
     if (pageId === 'data-induk' && window.SP_DATA_INDUK) await window.SP_DATA_INDUK.load($('page-data-induk'), state.session);
     if (pageId === 'kelas-saya' && window.SP_KELAS_SAYA) await window.SP_KELAS_SAYA.load($('page-kelas-saya'), state.session);
     if (pageId === 'absensi-jurnal' && window.SP_ABSENSI_JURNAL) await window.SP_ABSENSI_JURNAL.load($('page-absensi-jurnal'), state.session);
+    if (pageId === 'jadwal-pelajaran' && window.SP_JADWAL_PELAJARAN) await window.SP_JADWAL_PELAJARAN.load($('page-jadwal-pelajaran'), state.session);
   }
 
   function updateHeaderInstitution() {
