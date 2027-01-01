@@ -2045,7 +2045,7 @@
           return;
         }
 
-        // Build pivoted leger matrix
+        // Build pivoted leger matrix aligned to Legger_dd4e9dea.pdf template
         const subjectMap = new Map();
         const studentMap = new Map();
         lockedRows.forEach((r) => {
@@ -2055,8 +2055,10 @@
               subject_id: r.subject_id,
               kode: r.subject_kode || '',
               nama: r.subject_nama || sbjKey,
-              label: r.subject_kode ? `${r.subject_kode} - ${r.subject_nama}` : (r.subject_nama || sbjKey)
+              kktp: toNumOrBlank(r.kktp_dipakai ?? 75)
             });
+          } else if (subjectMap.get(sbjKey).kktp === '' && r.kktp_dipakai !== null && r.kktp_dipakai !== undefined) {
+            subjectMap.get(sbjKey).kktp = toNumOrBlank(r.kktp_dipakai);
           }
           if (!studentMap.has(r.student_id)) {
             studentMap.set(r.student_id, {
@@ -2073,12 +2075,8 @@
         const subjects = Array.from(subjectMap.values()).sort((a, b) => a.nama.localeCompare(b.nama, 'id'));
         const students = Array.from(studentMap.values()).sort((a, b) => a.nama.localeCompare(b.nama, 'id'));
 
-        const legerHeaders = ['No', 'NIS', 'NISN', 'Nama Siswa', ...subjects.map((sb) => sb.kode || sb.nama), 'Jumlah', 'Rata-rata', 'Mapel Terkunci'];
-        const legerAligns = ['center', 'center', 'center', 'left', ...subjects.map(() => 'center'), 'center', 'center', 'center'];
-        const legerNumFmts = ['int', '', '', '', ...subjects.map(() => 'int'), 'int', 'dec', 'int'];
-        const legerWidths = [6, 15, 16, 28, ...subjects.map((sb) => Math.min(Math.max((sb.kode || sb.nama).length + 3, 10), 18)), 11, 12, 14];
-
-        const legerRows = students.map((s, idx) => {
+        // Precompute Jumlah, Rata-rata, and standard competition Ranking (1, 2, 2, 4)
+        const stats = students.map((s) => {
           let sum = 0;
           let count = 0;
           const gCells = subjects.map((sb) => {
@@ -2091,18 +2089,162 @@
             }
             return '';
           });
-          const avg = count > 0 ? Math.round((sum / count) * 100) / 100 : '';
-          return [
-            idx + 1,
-            safeTextCell(s.nis),
-            safeTextCell(s.nisn),
-            s.nama,
-            ...gCells,
-            count > 0 ? sum : '',
-            avg,
-            count
-          ];
+          const avgRaw = count > 0 ? sum / count : null;
+          const avg = avgRaw !== null ? Math.round(avgRaw * 100) / 100 : null;
+          return { s, gCells, sum, count, avgRaw, avg, rank: null };
         });
+
+        const rankedPool = stats
+          .filter((item) => item.count > 0 && item.avgRaw !== null)
+          .slice()
+          .sort((a, b) => {
+            if (b.avgRaw !== a.avgRaw) return b.avgRaw - a.avgRaw;
+            if (b.sum !== a.sum) return b.sum - a.sum;
+            return a.s.nama.localeCompare(b.s.nama, 'id');
+          });
+        let prevRank = 0;
+        let prevAvg = null;
+        let prevSum = null;
+        rankedPool.forEach((item, idx) => {
+          if (idx > 0 && Math.abs(item.avgRaw - prevAvg) < 1e-9 && item.sum === prevSum) {
+            item.rank = prevRank;
+          } else {
+            item.rank = idx + 1;
+            prevRank = item.rank;
+            prevAvg = item.avgRaw;
+            prevSum = item.sum;
+          }
+        });
+
+        // Column indices (0-based):
+        // 0: NO, 1: NIS, 2: NISN, 3: NAMA
+        // 4 .. 4+N-1: Subjects
+        // sumCol, avgCol, rankCol
+        // sCol, iCol, aCol (KETERANGAN: S, I, A)
+        // sosCol, spiCol, praCol (PENGEMBANGAN DIRI: Sosial, Spiritual, Pramuka)
+        // noteCol (CATATAN WALI KELAS)
+        const nSubj = subjects.length;
+        const firstSubjCol = 4;
+        const lastSubjCol = firstSubjCol + nSubj - 1;
+        const sumCol = firstSubjCol + nSubj;
+        const avgCol = sumCol + 1;
+        const rankCol = sumCol + 2;
+        const sCol = sumCol + 3;
+        const iCol = sumCol + 4;
+        const aCol = sumCol + 5;
+        const sosCol = sumCol + 6;
+        const spiCol = sumCol + 7;
+        const praCol = sumCol + 8;
+        const noteCol = sumCol + 9;
+        const totalCols = noteCol + 1;
+
+        const instName = String((session && session.institution_name) || 'STAFF PENDIDIK').trim().toUpperCase();
+        const semUpper = sem ? String(sem.semester || '').trim().toUpperCase() : '';
+        const taLabel = sem ? String(sem.tahun_ajaran || '').trim() : '';
+        const kopSubtitle = `PENILAIAN SEMESTER ${semUpper || '-'} TAHUN PELAJARAN ${taLabel || '-'}`;
+
+        const superHeader = new Array(totalCols).fill('');
+        superHeader[0] = 'NO';
+        superHeader[1] = 'NIS';
+        superHeader[2] = 'NISN';
+        superHeader[3] = 'NAMA';
+        if (nSubj > 0) superHeader[firstSubjCol] = 'NILAI';
+        superHeader[sumCol] = 'Jumlah';
+        superHeader[avgCol] = 'Rata-rata';
+        superHeader[rankCol] = 'Ranking';
+        superHeader[sCol] = 'KETERANGAN';
+        superHeader[sosCol] = 'PENGEMBANGAN DIRI';
+        superHeader[noteCol] = 'CATATAN WALI KELAS';
+
+        const legerHeaders = [
+          'NO', 'NIS', 'NISN', 'NAMA',
+          ...subjects.map((sb) => sb.nama),
+          'Jumlah', 'Rata-rata', 'Ranking',
+          'S', 'I', 'A',
+          'Sosial', 'Spiritual', 'Pramuka',
+          'Catatan Wali Kelas'
+        ];
+        const legerHeaderStyles = new Array(totalCols).fill(1);
+        for (let c = firstSubjCol; c <= lastSubjCol; c++) legerHeaderStyles[c] = 20;
+
+        const kkmValues = new Array(totalCols).fill('');
+        kkmValues[0] = 'KKM';
+        subjects.forEach((sb, idx) => {
+          kkmValues[firstSubjCol + idx] = sb.kktp === '' ? '' : { v: sb.kktp, t: 'n', s: 15 };
+        });
+
+        const legerMerges = [
+          // Kop rows
+          { r1: 0, c1: 0, r2: 0, c2: totalCols - 1 },
+          { r1: 1, c1: 0, r2: 1, c2: totalCols - 1 },
+          { r1: 2, c1: 0, r2: 2, c2: totalCols - 1 },
+          { r1: 4, c1: 0, r2: 4, c2: totalCols - 1 },
+          // Super-header vertical & horizontal merges (rows 5 & 6, 0-based)
+          { r1: 5, c1: 0, r2: 6, c2: 0 },
+          { r1: 5, c1: 1, r2: 6, c2: 1 },
+          { r1: 5, c1: 2, r2: 6, c2: 2 },
+          { r1: 5, c1: 3, r2: 6, c2: 3 },
+          { r1: 5, c1: sumCol, r2: 6, c2: sumCol },
+          { r1: 5, c1: avgCol, r2: 6, c2: avgCol },
+          { r1: 5, c1: rankCol, r2: 6, c2: rankCol },
+          { r1: 5, c1: sCol, r2: 5, c2: aCol },
+          { r1: 5, c1: sosCol, r2: 5, c2: praCol },
+          { r1: 5, c1: noteCol, r2: 6, c2: noteCol },
+          // KKM label merged across NO..NAMA (row 7, 0-based)
+          { r1: 7, c1: 0, r2: 7, c2: 3 }
+        ];
+        if (nSubj > 1) {
+          legerMerges.push({ r1: 5, c1: firstSubjCol, r2: 5, c2: lastSubjCol });
+        }
+
+        const legerTopRows = [
+          { values: ['DAFTAR NILAI DAN PERINGKAT KELAS'], style: 12, height: 22 },
+          { values: [kopSubtitle], style: 13, height: 19 },
+          { values: [instName], style: 13, height: 19 },
+          { values: [''], style: 14, height: 8 },
+          { values: [`Kelas : ${clsName}`], style: 14, height: 19 },
+          { values: superHeader, style: 1, height: 24 }
+        ];
+
+        const legerAligns = [
+          'center', 'center', 'center', 'left',
+          ...subjects.map(() => 'center'),
+          'center', 'center', 'center',
+          'center', 'center', 'center',
+          'center', 'center', 'center',
+          'left'
+        ];
+        const legerNumFmts = [
+          'int', '', '', '',
+          ...subjects.map(() => 'int'),
+          'int', 'dec', 'int',
+          '', '', '',
+          '', '', '',
+          ''
+        ];
+        const legerWidths = [
+          5, 11, 13.5, 28,
+          ...subjects.map(() => 5.5),
+          8.5, 9, 8.5,
+          4.5, 4.5, 4.5,
+          8, 8.5, 8.5,
+          24
+        ];
+
+        const legerRows = stats.map((item, idx) => [
+          idx + 1,
+          safeTextCell(item.s.nis),
+          safeTextCell(item.s.nisn),
+          item.s.nama,
+          ...item.gCells,
+          item.count > 0 ? { v: item.sum, t: 'n', s: 17 } : { v: '', s: 16 },
+          item.avg !== null ? { v: item.avg, t: 'n', s: 22 } : { v: '', s: 22 },
+          item.rank !== null ? { v: item.rank, t: 'n', s: 21 } : { v: '', s: 21 },
+          // Placeholders S, I, A & Sosial, Spiritual, Pramuka & Catatan Wali Kelas
+          '', '', '',
+          '', '', '',
+          { v: '', s: 19 }
+        ]);
 
         const detailRows = lockedRows.map((r, idx) => [
           idx + 1,
@@ -2136,11 +2278,20 @@
         const sheets = [
           {
             name: 'Leger Rapor',
+            topRows: legerTopRows,
             headers: legerHeaders,
+            headerStyles: legerHeaderStyles,
+            headerHeight: 112,
+            subHeaderRows: [{ values: kkmValues, style: 15, height: 20 }],
             rows: legerRows,
+            merges: legerMerges,
             alignments: legerAligns,
             numberFormats: legerNumFmts,
-            widths: legerWidths
+            widths: legerWidths,
+            freezeRow: 8,
+            autoFilter: false,
+            orientation: 'landscape',
+            fitToWidth: 1
           },
           {
             name: 'Detail Semua Mapel',
