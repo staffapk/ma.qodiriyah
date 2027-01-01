@@ -805,7 +805,10 @@
                   • KKTP: <strong>${esc(data.kktp)}</strong> • Remedial: <strong>${esc(remedialModeLabel(data.remedial_cap_mode))}</strong>
                 </div>
               </div>
-              ${writable ? `<button type="button" class="btn btn-teal pn-save-btn" id="pnSaveScoresTopBtn" ${st.scoreSaving ? 'disabled' : ''}>${st.scoreSaving ? 'Menyimpan...' : 'Simpan Nilai'}</button>` : ''}
+              <div class="pn-toolbar-actions">
+                <button type="button" class="btn btn-excel" id="pnExportScoreXlsxBtn" ${students.length === 0 && moved.length === 0 ? 'disabled' : ''}>Ekspor Excel (.xlsx)</button>
+                ${writable ? `<button type="button" class="btn btn-teal pn-save-btn" id="pnSaveScoresTopBtn" ${st.scoreSaving ? 'disabled' : ''}>${st.scoreSaving ? 'Menyimpan...' : 'Simpan Nilai'}</button>` : ''}
+              </div>
             </div>
 
             ${!writable ? `<div class="pn-mt-10">${renderAlert('info', data.is_locked ? 'Nilai sudah terkunci (mode baca saja).' : !asm.is_active ? 'Penilaian sudah dibatalkan (mode baca saja).' : 'Mode baca saja sesuai hak akses peran Anda.')}</div>` : ''}
@@ -969,6 +972,7 @@
                   ${isLocked && g.locked_at ? `<div class="muted pn-mt-4">Dikunci pada: ${esc(formatDateTimeID(g.locked_at))}</div>` : ''}
                 </div>
                 <div class="pn-toolbar-actions">
+                  <button type="button" class="btn btn-excel" id="pnExportRekapXlsxBtn" ${students.length === 0 ? 'disabled' : ''}>Ekspor Excel (.xlsx)</button>
                   ${!isLocked && cur.can_lock ? `<button type="button" class="btn btn-teal" id="pnLockGradesBtn" ${students.length === 0 ? 'disabled' : ''}>Kunci Nilai</button>` : ''}
                   ${isLocked && cur.can_unlock ? `<button type="button" class="btn btn-danger" id="pnUnlockGradesBtn">Buka Kunci</button>` : ''}
                 </div>
@@ -1272,7 +1276,9 @@
                 </div>
               </div>
               <div class="pn-toolbar-actions">
+                ${st.overviewList.length ? '<button type="button" class="btn btn-outline" id="pnExportOverviewXlsxBtn">Ekspor Status (.xlsx)</button>' : ''}
                 ${st.overviewFilterClass ? '<button type="button" class="btn btn-primary" id="pnLoadRaporBtn">Lihat Nilai Terkunci (Siap Rapor)</button>' : ''}
+                ${st.overviewFilterClass ? '<button type="button" class="btn btn-excel" id="pnExportLegerXlsxBtn">Ekspor Leger Kelas (.xlsx)</button>' : ''}
               </div>
             </div>
             <div class="pn-mt-12">${ovHtml}</div>
@@ -1594,6 +1600,24 @@
             include_inactive: false
           });
           if (!isAlive() || !st.modal || st.modal.type !== 'assessment') return;
+          const activeForm = container.querySelector('#pnAsmModalForm');
+          if (activeForm) {
+            const jenisEl = activeForm.querySelector('#pnAsmJenis');
+            const judulEl = activeForm.querySelector('input[name="judul"]');
+            const ketEl = activeForm.querySelector('textarea[name="keterangan"]');
+            const dtEl = activeForm.querySelector('#pnAsmDate');
+            if (jenisEl) st.modal.jenis = jenisEl.value;
+            if (judulEl) st.modal.judul = judulEl.value;
+            if (ketEl) st.modal.keterangan = ketEl.value;
+            if (dtEl) {
+              const pDt = parseDDMMYYYY(dtEl.value);
+              st.modal.rawTanggal = dtEl.value;
+              if (pDt.ok && !pDt.empty) {
+                st.modal.tanggal = pDt.iso;
+                st.modal.dateError = '';
+              }
+            }
+          }
           st.modal.availableTps = Array.isArray(rows) ? rows : [];
           st.modal.tpLoading = false;
           render();
@@ -1685,6 +1709,470 @@
           setFlash('err', err.message || 'Gagal menyimpan nilai siswa.');
           render();
         }
+      };
+
+      const toNumOrBlank = (v) => {
+        if (v === null || v === undefined || v === '') return '';
+        const n = Number(v);
+        return Number.isFinite(n) ? n : '';
+      };
+
+      const ensureXlsxReady = () => {
+        if (!window.SP_XLSX || typeof window.SP_XLSX.downloadXlsx !== 'function') {
+          setFlash('err', 'Komponen ekspor Excel belum termuat. Silakan muat ulang halaman (Hard Refresh).');
+          render();
+          return false;
+        }
+        return true;
+      };
+
+      const safeTextCell = (val) => ({
+        v: val === null || val === undefined || val === '' ? '' : String(val),
+        t: 's'
+      });
+
+      const handleExportScoreXlsx = () => {
+        if (!ensureXlsxReady()) return;
+        const cur = getCurrentTarget();
+        if (!cur || !st.scoreData) return;
+        const data = st.scoreData;
+        const asm = data.assessment || {};
+        const sem = getCurrentSemester();
+        const isFormatif = asm.jenis === 'FORMATIF';
+        const isSumatifMateri = asm.jenis === 'SUMATIF_MATERI';
+        const meta = JENIS_META[asm.jenis] || { short: asm.jenis };
+        const students = Array.isArray(data.students) ? data.students : [];
+        const moved = Array.isArray(data.moved_students) ? data.moved_students : [];
+
+        const headers = ['No', 'NIS', 'NISN', 'Nama Siswa', 'Nilai Asli'];
+        const aligns = ['center', 'center', 'center', 'left', 'center'];
+        const numFmts = ['int', '', '', '', 'int'];
+        const wraps = [false, false, false, false, false];
+        const widths = [6, 15, 16, 30, 12];
+
+        if (!isFormatif) {
+          headers.push('Nilai Remedial', 'Nilai Efektif');
+          aligns.push('center', 'center');
+          numFmts.push('int', 'int');
+          wraps.push(false, false);
+          widths.push(14, 13);
+        }
+        if (isSumatifMateri) {
+          headers.push('Dikecualikan', 'Alasan Pengecualian');
+          aligns.push('center', 'left');
+          numFmts.push('', '');
+          wraps.push(false, true);
+          widths.push(14, 28);
+        }
+        headers.push('Catatan');
+        aligns.push('left');
+        numFmts.push('');
+        wraps.push(true);
+        widths.push(28);
+
+        const rows = students.map((s, idx) => {
+          const row = st.scoreDraft[s.student_id] || {};
+          const excluded = isSumatifMateri && Boolean(row.is_excluded);
+          const pAsli = excluded ? { ok: true, value: null } : parseScoreIntOrNull(row.nilai_asli);
+          const pRem = excluded || isFormatif ? { ok: true, value: null } : parseScoreIntOrNull(row.nilai_remedial);
+          const eff = excluded
+            ? null
+            : computeEffectivePreview(row.nilai_asli, row.nilai_remedial, data.kktp, data.remedial_cap_mode, asm.jenis);
+
+          const cells = [
+            idx + 1,
+            safeTextCell(s.nis || ''),
+            safeTextCell(s.nisn || ''),
+            s.nama || '',
+            pAsli.ok && pAsli.value !== null ? pAsli.value : ''
+          ];
+          if (!isFormatif) {
+            cells.push(pRem.ok && pRem.value !== null ? pRem.value : '');
+            cells.push(eff !== null ? eff : '');
+          }
+          if (isSumatifMateri) {
+            cells.push(excluded ? 'Ya' : 'Tidak');
+            cells.push(excluded ? (row.excluded_reason || '') : '');
+          }
+          cells.push(row.catatan || '');
+          return cells;
+        });
+
+        const sheets = [
+          {
+            name: 'Nilai Penilaian',
+            headers,
+            rows,
+            alignments: aligns,
+            numberFormats: numFmts,
+            wraps,
+            widths
+          },
+          {
+            name: 'Info Penilaian',
+            headers: ['Keterangan', 'Nilai'],
+            rows: [
+              ['Semester', sem ? semesterLabel(sem) : '-'],
+              ['Kelas', cur.nama_kelas || '-'],
+              ['Mata Pelajaran', cur.subject_nama || '-'],
+              ['Jenis Penilaian', meta.label || meta.short || '-'],
+              ['Judul Penilaian', asm.judul || '-'],
+              ['Tanggal Penilaian', formatDateID(asm.tanggal)],
+              ['KKTP', toNumOrBlank(data.kktp)],
+              ['Kebijakan Remedial', remedialModeLabel(data.remedial_cap_mode)],
+              ['Status Kunci Kelas', data.is_locked ? 'TERKUNCI' : 'DRAF'],
+              ['Jumlah Siswa Aktif', students.length],
+              ['Waktu Ekspor', formatDateTimeID(new Date().toISOString())]
+            ],
+            widths: [26, 44],
+            wraps: [false, true],
+            autoFilter: false
+          }
+        ];
+
+        if (moved.length) {
+          sheets.push({
+            name: 'Siswa Pindah Kelas',
+            headers: ['No', 'NIS', 'NISN', 'Nama Siswa', 'Status / Kelas Saat Ini', 'Nilai Asli', 'Remedial', 'Efektif', 'Dikecualikan'],
+            rows: moved.map((m, idx) => [
+              idx + 1,
+              safeTextCell(m.nis || ''),
+              safeTextCell(m.nisn || ''),
+              m.nama || '',
+              m.current_class_name ? `Pindah ke ${m.current_class_name}` : (m.student_status || 'Tidak aktif'),
+              m.is_excluded ? '' : toNumOrBlank(m.nilai_asli),
+              m.is_excluded ? '' : toNumOrBlank(m.nilai_remedial),
+              m.is_excluded ? '' : toNumOrBlank(m.nilai_efektif),
+              m.is_excluded ? 'Ya' : 'Tidak'
+            ]),
+            alignments: ['center', 'center', 'center', 'left', 'left', 'center', 'center', 'center', 'center'],
+            numberFormats: ['int', '', '', '', '', 'int', 'int', 'int', ''],
+            widths: [6, 15, 16, 28, 26, 11, 11, 11, 13]
+          });
+        }
+
+        try {
+          const fname = `Nilai_${cur.nama_kelas}_${cur.subject_kode || cur.subject_nama}_${asm.judul}`;
+          const info = window.SP_XLSX.downloadXlsx(fname, sheets);
+          setFlash('ok', `File Excel berhasil diunduh: ${info.filename}`);
+        } catch (err) {
+          setFlash('err', err.message || 'Gagal membuat file Excel.');
+        }
+        render();
+      };
+
+      const handleExportRekapXlsx = () => {
+        if (!ensureXlsxReady()) return;
+        const cur = getCurrentTarget();
+        if (!cur || !st.gradesData) return;
+        const g = st.gradesData;
+        const sem = getCurrentSemester();
+        const students = Array.isArray(g.students) ? g.students : [];
+        const completeCount = students.filter((s) => s.is_complete).length;
+
+        const raporRows = students.map((s, idx) => {
+          const reasons = Array.isArray(s.missing_reasons) ? s.missing_reasons.join('; ') : '';
+          return [
+            idx + 1,
+            safeTextCell(s.nis || ''),
+            safeTextCell(s.nisn || ''),
+            s.nama || '',
+            toNumOrBlank(s.nilai_materi_avg),
+            toNumOrBlank(s.nilai_sts),
+            toNumOrBlank(s.nilai_asas),
+            toNumOrBlank(s.nilai_rapor),
+            s.predikat || '',
+            s.is_complete ? 'Lengkap' : 'Belum lengkap',
+            reasons,
+            s.deskripsi_capaian || '',
+            s.is_manual_description ? 'Manual' : 'Otomatis'
+          ];
+        });
+
+        const detailRows = [];
+        let detNo = 1;
+        students.forEach((s) => {
+          const details = Array.isArray(s.detail_sumatif) ? s.detail_sumatif : [];
+          details.forEach((d) => {
+            detailRows.push([
+              detNo++,
+              safeTextCell(s.nis || ''),
+              safeTextCell(s.nisn || ''),
+              s.nama || '',
+              'Sumatif Materi',
+              d.judul || '',
+              formatDateID(d.tanggal),
+              d.nama_kelas || cur.nama_kelas || '',
+              d.from_other_class ? 'Ya' : 'Tidak',
+              d.is_excluded ? '' : toNumOrBlank(d.nilai_asli),
+              d.is_excluded ? '' : toNumOrBlank(d.nilai_remedial),
+              d.is_excluded ? '' : toNumOrBlank(d.nilai_efektif),
+              d.is_excluded ? 'Ya' : 'Tidak',
+              d.is_excluded ? (d.excluded_reason || '') : ''
+            ]);
+          });
+        });
+
+        const sheets = [
+          {
+            name: 'Nilai Rapor',
+            headers: [
+              'No', 'NIS', 'NISN', 'Nama Siswa',
+              'Sumatif Materi', 'STS', 'ASAS', 'Nilai Rapor',
+              'Predikat', 'Status', 'Keterangan Belum Lengkap',
+              'Deskripsi Capaian', 'Sumber Deskripsi'
+            ],
+            rows: raporRows,
+            alignments: ['center', 'center', 'center', 'left', 'center', 'center', 'center', 'center', 'center', 'center', 'left', 'left', 'center'],
+            numberFormats: ['int', '', '', '', 'dec', 'int', 'int', 'int', '', '', '', '', ''],
+            wraps: [false, false, false, false, false, false, false, false, false, false, true, true, false],
+            widths: [6, 15, 16, 28, 15, 10, 10, 12, 10, 14, 28, 46, 15]
+          },
+          {
+            name: 'Rincian Sumatif',
+            headers: [
+              'No', 'NIS', 'NISN', 'Nama Siswa',
+              'Jenis', 'Judul Penilaian', 'Tanggal', 'Kelas Asal', 'Lintas Kelas',
+              'Nilai Asli', 'Remedial', 'Nilai Efektif', 'Dikecualikan', 'Alasan Pengecualian'
+            ],
+            rows: detailRows,
+            alignments: ['center', 'center', 'center', 'left', 'center', 'left', 'center', 'center', 'center', 'center', 'center', 'center', 'center', 'left'],
+            numberFormats: ['int', '', '', '', '', '', '', '', '', 'int', 'int', 'int', '', ''],
+            wraps: [false, false, false, false, false, true, false, false, false, false, false, false, false, true],
+            widths: [6, 15, 16, 26, 15, 28, 13, 14, 12, 11, 11, 12, 13, 28]
+          },
+          {
+            name: 'Info & Bobot',
+            headers: ['Keterangan', 'Nilai'],
+            rows: [
+              ['Semester', sem ? semesterLabel(sem) : '-'],
+              ['Kelas', g.nama_kelas || cur.nama_kelas || '-'],
+              ['Tingkat', g.tingkat || cur.tingkat || '-'],
+              ['Mata Pelajaran', g.subject_nama || cur.subject_nama || '-'],
+              ['Kode Mapel', g.subject_kode || cur.subject_kode || '-'],
+              ['Status Nilai', g.is_locked ? 'TERKUNCI (Siap Rapor)' : 'DRAF'],
+              ['Waktu Kunci', g.locked_at ? formatDateTimeID(g.locked_at) : '-'],
+              ['Bobot Sumatif Materi (%)', toNumOrBlank(g.bobot_materi)],
+              ['Bobot STS (%)', toNumOrBlank(g.bobot_sts)],
+              ['Bobot ASAS (%)', toNumOrBlank(g.bobot_asas)],
+              ['KKTP', toNumOrBlank(g.kktp)],
+              ['Kebijakan Remedial', remedialModeLabel(g.remedial_cap_mode)],
+              ['Jumlah Siswa Aktif', students.length],
+              ['Lengkap', completeCount],
+              ['Belum Lengkap', students.length - completeCount],
+              ['Waktu Ekspor', formatDateTimeID(new Date().toISOString())]
+            ],
+            widths: [26, 42],
+            wraps: [false, true],
+            autoFilter: false
+          }
+        ];
+
+        try {
+          const semTxt = sem ? `${sem.tahun_ajaran}_${sem.semester}` : 'semester';
+          const fname = `Rapor_${g.nama_kelas || cur.nama_kelas}_${g.subject_kode || g.subject_nama || cur.subject_nama}_${semTxt}`;
+          const info = window.SP_XLSX.downloadXlsx(fname, sheets);
+          setFlash('ok', `File Excel rekap rapor berhasil diunduh: ${info.filename}`);
+        } catch (err) {
+          setFlash('err', err.message || 'Gagal membuat file Excel rekap.');
+        }
+        render();
+      };
+
+      const handleExportOverviewXlsx = () => {
+        if (!ensureXlsxReady()) return;
+        if (!st.overviewList.length) return;
+        const sem = getCurrentSemester();
+        const rows = st.overviewList.map((r, idx) => [
+          idx + 1,
+          r.nama_kelas || '',
+          r.tingkat || '',
+          r.subject_kode || '',
+          r.subject_nama || '',
+          r.teacher_name || '-',
+          toNumOrBlank(r.kktp ?? 75),
+          r.is_locked ? 'Terkunci' : 'Draf',
+          r.locked_at ? formatDateTimeID(r.locked_at) : '-'
+        ]);
+        try {
+          const semTxt = sem ? `${sem.tahun_ajaran}_${sem.semester}` : 'semester';
+          const info = window.SP_XLSX.downloadXlsx(`Status_Kunci_Penilaian_${semTxt}`, [
+            {
+              name: 'Status Kunci',
+              headers: ['No', 'Kelas', 'Tingkat', 'Kode Mapel', 'Mata Pelajaran', 'Guru Pengampu', 'KKTP', 'Status', 'Waktu Kunci'],
+              rows,
+              alignments: ['center', 'left', 'center', 'center', 'left', 'left', 'center', 'center', 'center'],
+              numberFormats: ['int', '', '', '', '', '', 'int', '', ''],
+              widths: [6, 16, 10, 12, 28, 26, 9, 12, 20]
+            }
+          ]);
+          setFlash('ok', `Status kunci berhasil diekspor: ${info.filename}`);
+        } catch (err) {
+          setFlash('err', err.message || 'Gagal mengekspor status kunci.');
+        }
+        render();
+      };
+
+      const handleExportLegerXlsx = async () => {
+        if (!ensureXlsxReady()) return;
+        if (!canOverview || !st.academicYearId || !st.overviewFilterClass) return;
+        const sem = getCurrentSemester();
+        const classes = uniqueClassesFromTargets(st.targets);
+        const clsObj = classes.find((c) => c.class_id === st.overviewFilterClass);
+        const clsName = clsObj ? clsObj.nama_kelas : 'Kelas';
+
+        let lockedRows = st.raporLockedList;
+        if (lockedRows === null) {
+          try {
+            const res = await callApi('get_locked_grades_for_rapor', {
+              academic_year_id: st.academicYearId,
+              class_id: st.overviewFilterClass,
+              student_id: st.raporFilterStudent || undefined
+            });
+            if (!isAlive()) return;
+            lockedRows = Array.isArray(res) ? res : [];
+            st.raporLockedList = lockedRows;
+          } catch (err) {
+            setFlash('err', err.message || 'Gagal memuat nilai rapor terkunci untuk ekspor.');
+            render();
+            return;
+          }
+        }
+
+        if (!lockedRows.length) {
+          setFlash('err', 'Belum ada mata pelajaran terkunci pada kelas ini untuk diekspor ke leger.');
+          render();
+          return;
+        }
+
+        // Build pivoted leger matrix
+        const subjectMap = new Map();
+        const studentMap = new Map();
+        lockedRows.forEach((r) => {
+          const sbjKey = r.subject_id;
+          if (!subjectMap.has(sbjKey)) {
+            subjectMap.set(sbjKey, {
+              subject_id: r.subject_id,
+              kode: r.subject_kode || '',
+              nama: r.subject_nama || sbjKey,
+              label: r.subject_kode ? `${r.subject_kode} - ${r.subject_nama}` : (r.subject_nama || sbjKey)
+            });
+          }
+          if (!studentMap.has(r.student_id)) {
+            studentMap.set(r.student_id, {
+              student_id: r.student_id,
+              nis: r.nis_snapshot || '',
+              nisn: r.nisn_snapshot || '',
+              nama: r.nama_snapshot || '',
+              grades: {}
+            });
+          }
+          studentMap.get(r.student_id).grades[sbjKey] = r.nilai_rapor;
+        });
+
+        const subjects = Array.from(subjectMap.values()).sort((a, b) => a.nama.localeCompare(b.nama, 'id'));
+        const students = Array.from(studentMap.values()).sort((a, b) => a.nama.localeCompare(b.nama, 'id'));
+
+        const legerHeaders = ['No', 'NIS', 'NISN', 'Nama Siswa', ...subjects.map((sb) => sb.kode || sb.nama), 'Jumlah', 'Rata-rata', 'Mapel Terkunci'];
+        const legerAligns = ['center', 'center', 'center', 'left', ...subjects.map(() => 'center'), 'center', 'center', 'center'];
+        const legerNumFmts = ['int', '', '', '', ...subjects.map(() => 'int'), 'int', 'dec', 'int'];
+        const legerWidths = [6, 15, 16, 28, ...subjects.map((sb) => Math.min(Math.max((sb.kode || sb.nama).length + 3, 10), 18)), 11, 12, 14];
+
+        const legerRows = students.map((s, idx) => {
+          let sum = 0;
+          let count = 0;
+          const gCells = subjects.map((sb) => {
+            const val = s.grades[sb.subject_id];
+            if (val !== null && val !== undefined && val !== '' && Number.isFinite(Number(val))) {
+              const num = Number(val);
+              sum += num;
+              count++;
+              return num;
+            }
+            return '';
+          });
+          const avg = count > 0 ? Math.round((sum / count) * 100) / 100 : '';
+          return [
+            idx + 1,
+            safeTextCell(s.nis),
+            safeTextCell(s.nisn),
+            s.nama,
+            ...gCells,
+            count > 0 ? sum : '',
+            avg,
+            count
+          ];
+        });
+
+        const detailRows = lockedRows.map((r, idx) => [
+          idx + 1,
+          safeTextCell(r.nis_snapshot || ''),
+          safeTextCell(r.nisn_snapshot || ''),
+          r.nama_snapshot || '',
+          r.subject_kode || '',
+          r.subject_nama || '',
+          toNumOrBlank(r.nilai_materi_avg),
+          toNumOrBlank(r.nilai_sts),
+          toNumOrBlank(r.nilai_asas),
+          toNumOrBlank(r.nilai_rapor),
+          r.predikat || '',
+          toNumOrBlank(r.kktp_dipakai),
+          r.deskripsi_capaian || '',
+          r.locked_at ? formatDateTimeID(r.locked_at) : '-'
+        ]);
+
+        const statusRows = st.overviewList.map((r, idx) => [
+          idx + 1,
+          r.nama_kelas || clsName,
+          r.tingkat || '',
+          r.subject_kode || '',
+          r.subject_nama || '',
+          r.teacher_name || '-',
+          toNumOrBlank(r.kktp ?? 75),
+          r.is_locked ? 'Terkunci' : 'Draf',
+          r.locked_at ? formatDateTimeID(r.locked_at) : '-'
+        ]);
+
+        const sheets = [
+          {
+            name: 'Leger Rapor',
+            headers: legerHeaders,
+            rows: legerRows,
+            alignments: legerAligns,
+            numberFormats: legerNumFmts,
+            widths: legerWidths
+          },
+          {
+            name: 'Detail Semua Mapel',
+            headers: [
+              'No', 'NIS', 'NISN', 'Nama Siswa', 'Kode Mapel', 'Mata Pelajaran',
+              'Sumatif Materi', 'STS', 'ASAS', 'Nilai Rapor', 'Predikat', 'KKTP',
+              'Deskripsi Capaian', 'Waktu Kunci'
+            ],
+            rows: detailRows,
+            alignments: ['center', 'center', 'center', 'left', 'center', 'left', 'center', 'center', 'center', 'center', 'center', 'center', 'left', 'center'],
+            numberFormats: ['int', '', '', '', '', '', 'dec', 'int', 'int', 'int', '', 'int', '', ''],
+            wraps: [false, false, false, false, false, false, false, false, false, false, false, false, true, false],
+            widths: [6, 15, 16, 26, 12, 24, 14, 9, 9, 12, 10, 8, 44, 19]
+          },
+          {
+            name: 'Status Kunci Kelas',
+            headers: ['No', 'Kelas', 'Tingkat', 'Kode Mapel', 'Mata Pelajaran', 'Guru Pengampu', 'KKTP', 'Status', 'Waktu Kunci'],
+            rows: statusRows,
+            alignments: ['center', 'left', 'center', 'center', 'left', 'left', 'center', 'center', 'center'],
+            numberFormats: ['int', '', '', '', '', '', 'int', '', ''],
+            widths: [6, 16, 10, 12, 28, 26, 9, 12, 20]
+          }
+        ];
+
+        try {
+          const semTxt = sem ? `${sem.tahun_ajaran}_${sem.semester}` : 'semester';
+          const info = window.SP_XLSX.downloadXlsx(`Leger_Rapor_${clsName}_${semTxt}`, sheets);
+          setFlash('ok', `Leger rapor kelas berhasil diunduh: ${info.filename}`);
+        } catch (err) {
+          setFlash('err', err.message || 'Gagal membuat file Excel leger.');
+        }
+        render();
       };
 
       const bindEvents = () => {
@@ -1786,6 +2274,8 @@
             await loadAssessments();
           };
         }
+        const expScoreBtn = container.querySelector('#pnExportScoreXlsxBtn');
+        if (expScoreBtn) expScoreBtn.onclick = () => handleExportScoreXlsx();
         const saveTopBtn = container.querySelector('#pnSaveScoresTopBtn');
         if (saveTopBtn) saveTopBtn.onclick = () => handleSaveScores();
 
@@ -1866,6 +2356,8 @@
             render();
           };
         });
+        const expRekapBtn = container.querySelector('#pnExportRekapXlsxBtn');
+        if (expRekapBtn) expRekapBtn.onclick = () => handleExportRekapXlsx();
         const lockBtn = container.querySelector('#pnLockGradesBtn');
         if (lockBtn) {
           lockBtn.onclick = () => {
@@ -1997,8 +2489,12 @@
             await loadOverview();
           };
         }
+        const expOverviewBtn = container.querySelector('#pnExportOverviewXlsxBtn');
+        if (expOverviewBtn) expOverviewBtn.onclick = () => handleExportOverviewXlsx();
         const loadRaporBtn = container.querySelector('#pnLoadRaporBtn');
         if (loadRaporBtn) loadRaporBtn.onclick = () => loadLockedRapor();
+        const expLegerBtn = container.querySelector('#pnExportLegerXlsxBtn');
+        if (expLegerBtn) expLegerBtn.onclick = () => handleExportLegerXlsx();
 
         // Pengaturan tab
         const settingsForm = container.querySelector('#pnSettingsForm');
