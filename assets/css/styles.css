@@ -1250,5 +1250,15 @@ th { background: #f8fafc; color: var(--navy); font-weight: 700; white-space: now
   .pn-modal-actions .btn { flex: 1; min-height: 42px; }
 }
 
-
-
+.btn-excel {
+  background: #15803d;
+  color: #fff;
+  border: 1px solid #166534;
+}
+.btn-excel:hover:not(:disabled) {
+  background: #166534;
+}
+.btn-excel:disabled {
+  opacity: .55;
+  cursor: not-allowed;
+}
