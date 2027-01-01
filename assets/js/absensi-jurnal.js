@@ -63,6 +63,105 @@
     return `${m[3]}-${m[2]}-${m[1]}`;
   }
 
+  function formatTimeShort(val) {
+    if (!val) return '';
+    return String(val).trim().slice(0, 5);
+  }
+
+  function formatJamLabel(mulai, selesai, waktuMulai, waktuSelesai) {
+    const jam = Number(mulai) === Number(selesai)
+      ? `Jam ${mulai}`
+      : `Jam ${mulai}–${selesai}`;
+    const w1 = formatTimeShort(waktuMulai);
+    const w2 = formatTimeShort(waktuSelesai);
+    return (w1 && w2) ? `${jam} (${w1}–${w2})` : jam;
+  }
+
+  const CALENDAR_SVG =
+    '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    '<rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect>' +
+    '<line x1="16" y1="2" x2="16" y2="6"></line>' +
+    '<line x1="8" y1="2" x2="8" y2="6"></line>' +
+    '<line x1="3" y1="10" x2="21" y2="10"></line>' +
+    '</svg>';
+
+  function isValidIsoDate(val) {
+    const s = String(val || '').trim();
+    const m = s.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!m) return false;
+    const y = Number(m[1]), mo = Number(m[2]), d = Number(m[3]);
+    const dt = new Date(Date.UTC(y, mo - 1, d));
+    return dt.getUTCFullYear() === y && dt.getUTCMonth() === mo - 1 && dt.getUTCDate() === d;
+  }
+
+  function isoToDDMMYYYY(iso) {
+    const s = String(iso || '').trim().slice(0, 10);
+    if (!isValidIsoDate(s)) return '';
+    const [y, m, d] = s.split('-');
+    return `${d}-${m}-${y}`;
+  }
+
+  function normalizeDateInputText(raw) {
+    const s = String(raw ?? '').trim();
+    if (!s) return '';
+    if (/^\d{8}$/.test(s)) {
+      return `${s.slice(0, 2)}-${s.slice(2, 4)}-${s.slice(4, 8)}`;
+    }
+    return s;
+  }
+
+  function parseDDMMYYYY(raw, maxIso = '') {
+    const normalized = normalizeDateInputText(raw);
+    if (!normalized) {
+      return { ok: true, empty: true, iso: '', display: '', error: '' };
+    }
+    const m = normalized.match(/^(\d{2})-(\d{2})-(\d{4})$/);
+    if (!m) {
+      return { ok: false, empty: false, iso: '', display: normalized, error: 'Format tanggal harus DD-MM-YYYY (contoh: 15-08-2026).' };
+    }
+    const d = Number(m[1]), mo = Number(m[2]), y = Number(m[3]);
+    const dt = new Date(Date.UTC(y, mo - 1, d));
+    if (y < 1900 || y > 2100 || dt.getUTCFullYear() !== y || dt.getUTCMonth() !== mo - 1 || dt.getUTCDate() !== d) {
+      return { ok: false, empty: false, iso: '', display: normalized, error: 'Tanggal tidak valid.' };
+    }
+    const iso = `${m[3]}-${m[2]}-${m[1]}`;
+    if (maxIso && isValidIsoDate(maxIso) && iso > maxIso) {
+      return { ok: false, empty: false, iso: '', display: normalized, error: `Tanggal tidak boleh melebihi ${isoToDDMMYYYY(maxIso)}.` };
+    }
+    return { ok: true, empty: false, iso, display: `${m[1]}-${m[2]}-${m[3]}`, error: '' };
+  }
+
+  function renderDateFieldHtml({ id, isoValue, maxIso = '', required = false, rawValue = null, error = '' }) {
+    const displayVal = error && rawValue !== null ? rawValue : isoToDDMMYYYY(isoValue);
+    const nativeVal = isValidIsoDate(isoValue) ? String(isoValue).slice(0, 10) : '';
+    return `
+      <div class="sp-date-wrap" data-sp-date-wrap="${esc(id)}">
+        <input type="text"
+               id="${esc(id)}"
+               class="sp-date-text ${error ? 'sp-date-invalid' : ''}"
+               inputmode="numeric"
+               autocomplete="off"
+               maxlength="10"
+               placeholder="DD-MM-YYYY"
+               value="${esc(displayVal)}"
+               data-sp-date-text="${esc(id)}"
+               data-sp-date-max="${esc(maxIso)}"
+               ${required ? 'required' : ''} />
+        <button type="button" class="sp-date-btn" data-sp-date-btn="${esc(id)}" aria-label="Pilih tanggal dari kalender" title="Pilih dari kalender">
+          ${CALENDAR_SVG}
+          <input type="date"
+                 class="sp-date-native"
+                 tabindex="-1"
+                 aria-hidden="true"
+                 value="${esc(nativeVal)}"
+                 ${maxIso ? `max="${esc(maxIso)}"` : ''}
+                 data-sp-date-native="${esc(id)}" />
+        </button>
+      </div>
+      <div class="sp-date-err" id="${esc(id)}Err" role="alert" ${error ? '' : 'hidden'}>${esc(error || '')}</div>
+    `;
+  }
+
   function semesterLabel(p) {
     if (!p) return '-';
     const sem = Number(p.semester) === 1 ? 'Ganjil' : (Number(p.semester) === 2 ? 'Genap' : p.semester);
@@ -212,6 +311,9 @@
         teacherAssignments: [],
         assignmentsLoading: false,
         assignmentsError: '',
+        // Shared date validation tracking (DD-MM-YYYY inputs)
+        dateErrors: {},
+        dateRaw: {},
         // Journal Input / Edit Form
         jf: {
           editingJournalId: '',
@@ -226,6 +328,12 @@
           students: [], // { student_id, nis, nama, status, keterangan, bk_status, bk_keterangan, is_existing_only }
           studentsLoading: false,
           studentsError: '',
+          schedulesLoading: false,
+          schedulesError: '',
+          schedulesPayload: null,
+          selectedScheduleId: '',
+          manualMode: false,
+          schedulesSeq: 0,
           saving: false,
           alert: null
         },
@@ -286,6 +394,147 @@
 
       function getSelectedPeriod() {
         return state.periods.find(p => String(p.academic_year_id) === String(state.selectedAyId)) || null;
+      }
+
+      function dateField(id, isoValue, opts = {}) {
+        return renderDateFieldHtml({
+          id,
+          isoValue,
+          maxIso: opts.maxIso || '',
+          required: Boolean(opts.required),
+          rawValue: Object.prototype.hasOwnProperty.call(state.dateRaw, id) ? state.dateRaw[id] : null,
+          error: state.dateErrors[id] || ''
+        });
+      }
+
+      function setDateFieldErrorDom(id, errMsg) {
+        const textEl = container.querySelector(`#${id}`);
+        const errEl = container.querySelector(`#${id}Err`);
+        if (textEl) textEl.classList.toggle('sp-date-invalid', Boolean(errMsg));
+        if (errEl) {
+          errEl.textContent = errMsg || '';
+          errEl.hidden = !errMsg;
+        }
+      }
+
+      function clearDateError(id) {
+        delete state.dateErrors[id];
+        delete state.dateRaw[id];
+      }
+
+      function syncAndValidateDate(id, { maxIso = '', required = false, setIso }) {
+        const textEl = container.querySelector(`#${id}`);
+        if (!textEl) return { ok: true, iso: '' };
+        const parsed = parseDDMMYYYY(textEl.value, maxIso);
+        if (!parsed.ok) {
+          state.dateErrors[id] = parsed.error;
+          state.dateRaw[id] = parsed.display;
+          setDateFieldErrorDom(id, parsed.error);
+          return { ok: false, iso: '', error: parsed.error };
+        }
+        if (required && parsed.empty) {
+          const msg = 'Tanggal wajib diisi (format DD-MM-YYYY).';
+          state.dateErrors[id] = msg;
+          state.dateRaw[id] = '';
+          setDateFieldErrorDom(id, msg);
+          return { ok: false, iso: '', error: msg };
+        }
+        clearDateError(id);
+        textEl.value = parsed.display;
+        setDateFieldErrorDom(id, '');
+        const nativeEl = container.querySelector(`[data-sp-date-native="${id}"]`);
+        if (nativeEl) nativeEl.value = parsed.iso;
+        if (setIso) setIso(parsed.iso);
+        return { ok: true, iso: parsed.iso, error: '' };
+      }
+
+      function bindDateField(id, { maxIso = '', required = false, getIso, setIso, onValidChange }) {
+        const textEl = container.querySelector(`#${id}`);
+        const btnEl = container.querySelector(`[data-sp-date-btn="${id}"]`);
+        const nativeEl = container.querySelector(`[data-sp-date-native="${id}"]`);
+        if (!textEl) return;
+
+        const commitText = async () => {
+          const prevIso = getIso ? String(getIso() || '') : '';
+          const parsed = parseDDMMYYYY(textEl.value, maxIso);
+          if (!parsed.ok) {
+            state.dateErrors[id] = parsed.error;
+            state.dateRaw[id] = parsed.display;
+            setDateFieldErrorDom(id, parsed.error);
+            return;
+          }
+          if (required && parsed.empty) {
+            const msg = 'Tanggal wajib diisi (format DD-MM-YYYY).';
+            state.dateErrors[id] = msg;
+            state.dateRaw[id] = '';
+            setDateFieldErrorDom(id, msg);
+            return;
+          }
+          clearDateError(id);
+          textEl.value = parsed.display;
+          setDateFieldErrorDom(id, '');
+          if (nativeEl) nativeEl.value = parsed.iso;
+          if (setIso) setIso(parsed.iso);
+          if (onValidChange && parsed.iso !== prevIso) {
+            await onValidChange(parsed.iso);
+          }
+        };
+
+        textEl.oninput = () => {
+          state.dateRaw[id] = textEl.value;
+          if (state.dateErrors[id]) {
+            const check = parseDDMMYYYY(textEl.value, maxIso);
+            if (check.ok && (!required || !check.empty)) {
+              clearDateError(id);
+              setDateFieldErrorDom(id, '');
+            }
+          }
+        };
+        textEl.onchange = () => { commitText(); };
+        textEl.onblur = () => {
+          if (state.dateRaw[id] !== undefined) commitText();
+        };
+
+        if (btnEl && nativeEl) {
+          btnEl.onclick = (ev) => {
+            if (ev.target === nativeEl) return;
+            try {
+              if (typeof nativeEl.showPicker === 'function') nativeEl.showPicker();
+              else nativeEl.click();
+            } catch (_) {
+              nativeEl.focus();
+            }
+          };
+          nativeEl.onchange = async () => {
+            const val = String(nativeEl.value || '').trim();
+            if (!val) {
+              if (required) return;
+              const prevIso = getIso ? String(getIso() || '') : '';
+              clearDateError(id);
+              textEl.value = '';
+              setDateFieldErrorDom(id, '');
+              if (setIso) setIso('');
+              if (onValidChange && prevIso !== '') await onValidChange('');
+              return;
+            }
+            if (!isValidIsoDate(val)) return;
+            if (maxIso && isValidIsoDate(maxIso) && val > maxIso) {
+              const msg = `Tanggal tidak boleh melebihi ${isoToDDMMYYYY(maxIso)}.`;
+              state.dateErrors[id] = msg;
+              state.dateRaw[id] = isoToDDMMYYYY(val);
+              setDateFieldErrorDom(id, msg);
+              return;
+            }
+            const prevIso = getIso ? String(getIso() || '') : '';
+            clearDateError(id);
+            textEl.value = isoToDDMMYYYY(val);
+            setDateFieldErrorDom(id, '');
+            if (setIso) setIso(val);
+            if (onValidChange && val !== prevIso) {
+              await onValidChange(val);
+            }
+          };
+        }
       }
 
       function renderModal() {
@@ -414,6 +663,86 @@
           `
           : '';
 
+        const dateLabel = isValidIsoDate(jf.tanggal) ? isoToDDMMYYYY(jf.tanggal) : '-';
+        let schedulePickerHtml = '';
+        if (!isEditing) {
+          let pickerBody = '';
+          if (jf.schedulesLoading) {
+            pickerBody = `<div class="muted" style="display:flex;align-items:center;gap:8px;"><span class="spinner spinner-sm" aria-hidden="true"></span><span>Memuat jadwal Anda pada tanggal ${esc(dateLabel)}...</span></div>`;
+          } else if (jf.schedulesError) {
+            pickerBody = `
+              <div class="alert alert-info" style="margin:0;font-size:13px;">
+                Jadwal tidak dapat dimuat: ${esc(jf.schedulesError)}. Input manual di bawah tetap dapat digunakan.
+              </div>
+            `;
+          } else if (jf.schedulesPayload) {
+            const p = jf.schedulesPayload;
+            const banners = [];
+            if (p.is_holiday) {
+              banners.push(`<div class="alert jp-alert-warn" style="margin:0 0 8px;font-size:13px;"><strong>Hari Libur:</strong> ${esc(p.holiday_keterangan || 'Sekolah libur pada tanggal ini.')} Input manual tetap tersedia bila ada jam pengganti.</div>`);
+            }
+            if (p.is_school_day === false) {
+              banners.push(`<div class="alert alert-info" style="margin:0 0 8px;font-size:13px;">Hari <strong>${esc(p.day_name || '')}</strong> bukan hari belajar aktif. Input manual tetap tersedia untuk jam pengganti.</div>`);
+            }
+            if (p.in_semester_period === false) {
+              banners.push(`<div class="alert alert-info" style="margin:0 0 8px;font-size:13px;">Tanggal ${esc(dateLabel)} berada di luar periode tanggal semester aktif.</div>`);
+            }
+            const list = Array.isArray(p.schedules) ? p.schedules : [];
+            if (!list.length) {
+              pickerBody = `${banners.join('')}<div class="aj-sch-note" style="margin-top:0;">Tidak ada jadwal mengajar Anda pada tanggal ${esc(dateLabel)}. Silakan isi manual di bawah jika mengajar jam pengganti.</div>`;
+            } else {
+              pickerBody = `
+                ${banners.join('')}
+                <div class="aj-sch-list">
+                  ${list.map((s) => {
+                    const isDone = s.has_journal === true;
+                    const isSelected = !isDone && String(jf.selectedScheduleId) === String(s.schedule_id);
+                    const cls = ['aj-sch-item'];
+                    if (isSelected) cls.push('active');
+                    if (isDone) cls.push('is-done');
+                    if (s.has_conflict) cls.push('has-conflict');
+                    return `
+                      <button type="button"
+                              class="${cls.join(' ')}"
+                              data-jf-sch-id="${esc(s.schedule_id)}"
+                              ${isDone ? 'disabled aria-disabled="true"' : ''}
+                              aria-pressed="${isSelected ? 'true' : 'false'}">
+                        <div class="aj-sch-top">
+                          <span class="aj-sch-time">${esc(formatJamLabel(s.jam_mulai, s.jam_selesai, s.waktu_mulai, s.waktu_selesai))}</span>
+                          <span class="aj-sch-badges">
+                            ${isDone ? '<span class="badge jp-badge-ok">Sudah Diisi</span>' : ''}
+                            ${isSelected ? '<span class="badge aj-badge-hadir">Dipilih</span>' : ''}
+                            ${s.has_conflict ? '<span class="badge jp-badge-danger">Bentrok</span>' : ''}
+                            ${s.assignment_is_active === false ? '<span class="badge jp-badge-warn">Nonaktif</span>' : ''}
+                          </span>
+                        </div>
+                        <div class="aj-sch-title">${esc(s.subject_nama || '-')} ${s.subject_kode ? `<span class="muted">(${esc(s.subject_kode)})</span>` : ''}</div>
+                        <div class="aj-sch-meta">Kelas <strong>${esc(s.nama_kelas || '-')}</strong>${isDone ? ' • Jurnal sudah tersimpan' : ''}</div>
+                      </button>
+                    `;
+                  }).join('')}
+                </div>
+                <div class="aj-sch-note">Pilih salah satu jadwal untuk mengisi otomatis kelas/mapel dan jam pelajaran, atau gunakan form di bawah untuk input manual (jam pengganti).</div>
+              `;
+            }
+          } else {
+            pickerBody = `<div class="aj-sch-note" style="margin-top:0;">Masukkan tanggal yang valid (DD-MM-YYYY) untuk melihat jadwal Anda.</div>`;
+          }
+
+          schedulePickerHtml = `
+            <div class="aj-sch-box" aria-live="polite">
+              <div class="aj-sch-head">
+                <strong>Jadwal Mengajar Saya (${esc(dateLabel)})</strong>
+                <div class="jp-inline-actions">
+                  <button type="button" class="btn btn-outline btn-sm" id="ajJfReloadSchBtn" ${jf.schedulesLoading ? 'disabled' : ''}>Muat Ulang Jadwal</button>
+                  <button type="button" class="btn btn-outline btn-sm" id="ajJfManualBtn">Input Manual (Jam Pengganti)</button>
+                </div>
+              </div>
+              ${pickerBody}
+            </div>
+          `;
+        }
+
         return `
           <div class="card">
             <h3 style="margin-top:0;">${isEditing ? 'Ubah Jurnal Mengajar' : 'Input Jurnal Mengajar'}</h3>
@@ -426,9 +755,14 @@
             <form id="ajJournalForm" novalidate>
               <div class="form-grid">
                 <div>
-                  <label for="ajJfTanggal">Tanggal</label>
-                  <input type="date" id="ajJfTanggal" max="${esc(today)}" value="${esc(jf.tanggal)}" required />
+                  <label for="ajJfTanggal">Tanggal (DD-MM-YYYY)</label>
+                  ${dateField('ajJfTanggal', jf.tanggal, { maxIso: today, required: true })}
                 </div>
+              </div>
+
+              ${schedulePickerHtml}
+
+              <div class="form-grid" style="margin-top:12px;">
                 <div>
                   <label for="ajJfAsg">Kelas &amp; Mata Pelajaran</label>
                   ${isEditing && jf.editingMeta
@@ -591,12 +925,12 @@
                 </div>
               ` : ''}
               <div>
-                <label for="ajJlMulai">Dari Tanggal</label>
-                <input type="date" id="ajJlMulai" value="${esc(jl.tanggalMulai)}" />
+                <label for="ajJlMulai">Dari Tanggal (DD-MM-YYYY)</label>
+                ${dateField('ajJlMulai', jl.tanggalMulai)}
               </div>
               <div>
-                <label for="ajJlSelesai">Sampai Tanggal</label>
-                <input type="date" id="ajJlSelesai" value="${esc(jl.tanggalSelesai)}" />
+                <label for="ajJlSelesai">Sampai Tanggal (DD-MM-YYYY)</label>
+                ${dateField('ajJlSelesai', jl.tanggalSelesai)}
               </div>
               <div class="aj-filter-end">
                 <label class="aj-check-label">
@@ -720,8 +1054,8 @@
             <form id="ajBkForm" novalidate>
               <div class="form-grid" style="margin-bottom:14px;">
                 <div>
-                  <label for="ajBkTanggal">Tanggal</label>
-                  <input type="date" id="ajBkTanggal" max="${esc(today)}" value="${esc(bk.tanggal)}" required />
+                  <label for="ajBkTanggal">Tanggal (DD-MM-YYYY)</label>
+                  ${dateField('ajBkTanggal', bk.tanggal, { maxIso: today, required: true })}
                 </div>
                 <div>
                   <label for="ajBkClass">Kelas</label>
@@ -746,12 +1080,12 @@
                 </select>
               </div>
               <div>
-                <label for="ajBkHistMulai">Dari Tanggal</label>
-                <input type="date" id="ajBkHistMulai" value="${esc(bk.histMulai)}" />
+                <label for="ajBkHistMulai">Dari Tanggal (DD-MM-YYYY)</label>
+                ${dateField('ajBkHistMulai', bk.histMulai)}
               </div>
               <div>
-                <label for="ajBkHistSelesai">Sampai Tanggal</label>
-                <input type="date" id="ajBkHistSelesai" value="${esc(bk.histSelesai)}" />
+                <label for="ajBkHistSelesai">Sampai Tanggal (DD-MM-YYYY)</label>
+                ${dateField('ajBkHistSelesai', bk.histSelesai)}
               </div>
               <div class="aj-filter-end">
                 <label class="aj-check-label">
@@ -931,12 +1265,12 @@
                 </select>
               </div>
               <div>
-                <label for="ajRkMulai">Dari Tanggal</label>
-                <input type="date" id="ajRkMulai" value="${esc(rk.tanggalMulai)}" required />
+                <label for="ajRkMulai">Dari Tanggal (DD-MM-YYYY)</label>
+                ${dateField('ajRkMulai', rk.tanggalMulai, { required: true })}
               </div>
               <div>
-                <label for="ajRkSelesai">Sampai Tanggal</label>
-                <input type="date" id="ajRkSelesai" value="${esc(rk.tanggalSelesai)}" required />
+                <label for="ajRkSelesai">Sampai Tanggal (DD-MM-YYYY)</label>
+                ${dateField('ajRkSelesai', rk.tanggalSelesai, { required: true })}
               </div>
               <div class="aj-filter-end">
                 <button type="submit" class="btn btn-primary" ${rk.loading ? 'disabled' : ''}>Tampilkan Rekap</button>
@@ -978,12 +1312,12 @@
                   <select id="ajSpAy" required>${ayOptions}</select>
                 </div>
                 <div>
-                  <label for="ajSpMulai">Tanggal Mulai</label>
-                  <input type="date" id="ajSpMulai" value="${esc(sp.tanggalMulai)}" required />
+                  <label for="ajSpMulai">Tanggal Mulai (DD-MM-YYYY)</label>
+                  ${dateField('ajSpMulai', sp.tanggalMulai, { required: true })}
                 </div>
                 <div>
-                  <label for="ajSpSelesai">Tanggal Selesai</label>
-                  <input type="date" id="ajSpSelesai" value="${esc(sp.tanggalSelesai)}" required />
+                  <label for="ajSpSelesai">Tanggal Selesai (DD-MM-YYYY)</label>
+                  ${dateField('ajSpSelesai', sp.tanggalSelesai, { required: true })}
                 </div>
               </div>
               <label class="aj-check-label" style="margin-top:12px;">
@@ -1083,6 +1417,10 @@
           btn.onclick = async () => {
             const nextTab = btn.dataset.ajTab;
             state.activeTab = nextTab;
+            if (nextTab === 'jurnal-form' && !state.jf.editingJournalId && (isGuru || isServer) && !state.jf.schedulesLoading && isValidIsoDate(state.jf.tanggal) && state.jf.tanggal <= todayJakarta()) {
+              await loadTeacherSchedulesOnDate();
+              return;
+            }
             if (nextTab === 'jurnal-list' && state.jl.items.length === 0 && !state.jl.loading) {
               await loadJournals();
               return;
@@ -1163,7 +1501,6 @@
 
       function bindJournalFormEvents() {
         const jf = state.jf;
-        const tglEl = container.querySelector('#ajJfTanggal');
         const asgEl = container.querySelector('#ajJfAsg');
         const jmEl = container.querySelector('#ajJfJamMulai');
         const jsEl = container.querySelector('#ajJfJamSelesai');
@@ -1173,32 +1510,128 @@
         const form = container.querySelector('#ajJournalForm');
         const allHadirBtn = container.querySelector('#ajJfAllHadirBtn');
         const cancelEditBtn = container.querySelector('#ajJfCancelEditBtn');
+        const reloadSchBtn = container.querySelector('#ajJfReloadSchBtn');
+        const manualBtn = container.querySelector('#ajJfManualBtn');
 
-        if (tglEl) {
-          tglEl.onchange = async () => {
-            jf.tanggal = tglEl.value;
-            if (jf.classId && jf.tanggal) {
-              await loadJournalStudents(true);
+        const clearSelectedScheduleDom = () => {
+          jf.selectedScheduleId = '';
+          jf.manualMode = true;
+          container.querySelectorAll('[data-jf-sch-id]').forEach(el => {
+            el.classList.remove('active');
+            el.setAttribute('aria-pressed', 'false');
+          });
+        };
+
+        bindDateField('ajJfTanggal', {
+          maxIso: today,
+          required: true,
+          getIso: () => jf.tanggal,
+          setIso: (v) => { jf.tanggal = v; },
+          onValidChange: async (newIso) => {
+            if (!newIso) return;
+            if (!jf.editingJournalId) {
+              jf.selectedScheduleId = '';
+              jf.schedulesPayload = null;
             }
+            const tasks = [];
+            if (!jf.editingJournalId) {
+              tasks.push(loadTeacherSchedulesOnDate());
+            }
+            if (jf.classId && jf.tanggal) {
+              tasks.push(loadJournalStudents(true));
+            }
+            if (tasks.length) {
+              await Promise.all(tasks);
+            } else {
+              render();
+            }
+          }
+        });
+
+        if (reloadSchBtn) {
+          reloadSchBtn.onclick = async () => {
+            const check = syncAndValidateDate('ajJfTanggal', {
+              maxIso: today,
+              required: true,
+              setIso: (v) => { jf.tanggal = v; }
+            });
+            if (!check.ok) return;
+            await loadTeacherSchedulesOnDate();
           };
         }
+
+        if (manualBtn) {
+          manualBtn.onclick = () => {
+            clearSelectedScheduleDom();
+            if (asgEl && !asgEl.disabled) asgEl.focus();
+            else render();
+          };
+        }
+
+        container.querySelectorAll('[data-jf-sch-id]').forEach(btn => {
+          btn.onclick = async () => {
+            const schId = btn.dataset.jfSchId;
+            const list = (jf.schedulesPayload && Array.isArray(jf.schedulesPayload.schedules))
+              ? jf.schedulesPayload.schedules
+              : [];
+            const s = list.find(x => String(x.schedule_id) === String(schId));
+            if (!s || s.has_journal === true) return;
+            if (s.assignment_is_active === false) {
+              jf.alert = { type: 'err', message: 'Pembagian mengajar pada jadwal ini sudah nonaktif. Silakan pilih manual jika mengajar jam pengganti.' };
+              render();
+              return;
+            }
+            if (s.academic_year_id && state.selectedAyId && String(s.academic_year_id) !== String(state.selectedAyId)) {
+              jf.alert = { type: 'err', message: 'Jadwal ini berada pada semester yang berbeda dari pilihan Semester di atas. Silakan sesuaikan Semester terlebih dahulu.' };
+              render();
+              return;
+            }
+            const found = state.teacherAssignments.find(a => String(a.assignment_id) === String(s.assignment_id));
+            if (!found) {
+              jf.alert = { type: 'err', message: 'Pembagian mengajar untuk jadwal ini tidak ditemukan pada daftar Anda semester ini. Anda tetap dapat menggunakan input manual.' };
+              render();
+              return;
+            }
+            jf.selectedScheduleId = s.schedule_id;
+            jf.assignmentId = s.assignment_id;
+            jf.classId = s.class_id || found.class_id;
+            jf.jamMulai = Number(s.jam_mulai);
+            jf.jamSelesai = Number(s.jam_selesai);
+            jf.manualMode = false;
+            jf.alert = null;
+            await loadJournalStudents(false);
+          };
+        });
+
         if (asgEl) {
           asgEl.onchange = async () => {
             jf.assignmentId = asgEl.value;
+            jf.selectedScheduleId = '';
+            jf.manualMode = true;
             const found = state.teacherAssignments.find(a => String(a.assignment_id) === String(jf.assignmentId));
             jf.classId = found ? found.class_id : '';
             jf.students = [];
             jf.studentsError = '';
             jf.alert = null;
-            if (jf.assignmentId && jf.classId && jf.tanggal) {
+            if (jf.assignmentId && jf.classId && jf.tanggal && isValidIsoDate(jf.tanggal)) {
               await loadJournalStudents(false);
             } else {
               render();
             }
           };
         }
-        if (jmEl) jmEl.oninput = () => { jf.jamMulai = jmEl.value; };
-        if (jsEl) jsEl.oninput = () => { jf.jamSelesai = jsEl.value; };
+        if (jmEl) {
+          jmEl.oninput = () => {
+            jf.jamMulai = jmEl.value;
+            if (!jf.editingJournalId) clearSelectedScheduleDom();
+          };
+        }
+        if (jsEl) {
+          jsEl.oninput = () => {
+            jf.jamSelesai = jsEl.value;
+            if (!jf.editingJournalId) clearSelectedScheduleDom();
+          };
+        }
         if (matEl) {
           matEl.oninput = () => {
             jf.materi = matEl.value;
@@ -1210,11 +1643,12 @@
         if (cancelEditBtn) {
           cancelEditBtn.onclick = async () => {
             resetJournalFormToCreate();
-            if (jf.assignmentId && jf.classId && jf.tanggal) {
-              await loadJournalStudents(false);
-            } else {
-              render();
+            clearDateError('ajJfTanggal');
+            const tasks = [loadTeacherSchedulesOnDate()];
+            if (jf.assignmentId && jf.classId && jf.tanggal && isValidIsoDate(jf.tanggal)) {
+              tasks.push(loadJournalStudents(false));
             }
+            await Promise.all(tasks);
           };
         }
 
@@ -1260,9 +1694,20 @@
             if (jf.saving) return;
             jf.alert = null;
 
+            const tglCheck = syncAndValidateDate('ajJfTanggal', {
+              maxIso: todayJakarta(),
+              required: true,
+              setIso: (v) => { jf.tanggal = v; }
+            });
+            if (!tglCheck.ok) {
+              jf.alert = { type: 'err', message: tglCheck.error };
+              render();
+              return;
+            }
+
             const isEditing = !!jf.editingJournalId;
-            if (!jf.tanggal) {
-              jf.alert = { type: 'err', message: 'Tanggal wajib diisi.' };
+            if (!jf.tanggal || !isValidIsoDate(jf.tanggal)) {
+              jf.alert = { type: 'err', message: 'Tanggal wajib diisi dengan format DD-MM-YYYY.' };
               render();
               return;
             }
@@ -1327,11 +1772,11 @@
               jf.alert = { type: 'ok', message: successMsg };
               state.jl.items = [];
               state.rk.data = null;
+              const refreshTasks = [loadTeacherSchedulesOnDate()];
               if (jf.assignmentId && jf.classId && jf.tanggal) {
-                await loadJournalStudents(false);
-              } else {
-                render();
+                refreshTasks.push(loadJournalStudents(false));
               }
+              await Promise.all(refreshTasks);
             } catch (err) {
               jf.saving = false;
               jf.alert = { type: 'err', message: err.message || 'Gagal menyimpan jurnal.' };
@@ -1346,19 +1791,30 @@
         const form = container.querySelector('#ajJlFilterForm');
         const clsEl = container.querySelector('#ajJlClass');
         const asgEl = container.querySelector('#ajJlAsg');
-        const mEl = container.querySelector('#ajJlMulai');
-        const sEl = container.querySelector('#ajJlSelesai');
         const incEl = container.querySelector('#ajJlIncInactive');
 
         if (clsEl) clsEl.onchange = () => { jl.classId = clsEl.value; };
         if (asgEl) asgEl.onchange = () => { jl.assignmentId = asgEl.value; };
-        if (mEl) mEl.onchange = () => { jl.tanggalMulai = mEl.value; };
-        if (sEl) sEl.onchange = () => { jl.tanggalSelesai = sEl.value; };
+        bindDateField('ajJlMulai', { getIso: () => jl.tanggalMulai, setIso: (v) => { jl.tanggalMulai = v; } });
+        bindDateField('ajJlSelesai', { getIso: () => jl.tanggalSelesai, setIso: (v) => { jl.tanggalSelesai = v; } });
         if (incEl) incEl.onchange = () => { jl.includeInactive = !!incEl.checked; };
 
         if (form) {
           form.onsubmit = async (ev) => {
             ev.preventDefault();
+            const c1 = syncAndValidateDate('ajJlMulai', { setIso: (v) => { jl.tanggalMulai = v; } });
+            const c2 = syncAndValidateDate('ajJlSelesai', { setIso: (v) => { jl.tanggalSelesai = v; } });
+            if (!c1.ok || !c2.ok) {
+              jl.alert = { type: 'err', message: !c1.ok ? c1.error : c2.error };
+              render();
+              return;
+            }
+            if (jl.tanggalMulai && jl.tanggalSelesai && jl.tanggalSelesai < jl.tanggalMulai) {
+              jl.alert = { type: 'err', message: 'Tanggal selesai tidak boleh lebih awal dari tanggal mulai.' };
+              render();
+              return;
+            }
+            jl.alert = null;
             await loadJournals();
           };
         }
@@ -1402,27 +1858,29 @@
 
       function bindBkEvents() {
         const bk = state.bk;
-        const tglEl = container.querySelector('#ajBkTanggal');
         const clsEl = container.querySelector('#ajBkClass');
         const allHadirBtn = container.querySelector('#ajBkAllHadirBtn');
         const form = container.querySelector('#ajBkForm');
 
-        if (tglEl) {
-          tglEl.onchange = async () => {
-            bk.tanggal = tglEl.value;
+        bindDateField('ajBkTanggal', {
+          maxIso: today,
+          required: true,
+          getIso: () => bk.tanggal,
+          setIso: (v) => { bk.tanggal = v; },
+          onValidChange: async () => {
             bk.alert = null;
-            if (bk.classId && bk.tanggal) {
+            if (bk.classId && bk.tanggal && isValidIsoDate(bk.tanggal)) {
               await loadBkStudents();
             } else {
               render();
             }
-          };
-        }
+          }
+        });
         if (clsEl) {
           clsEl.onchange = async () => {
             bk.classId = clsEl.value;
             bk.alert = null;
-            if (bk.classId && bk.tanggal) {
+            if (bk.classId && bk.tanggal && isValidIsoDate(bk.tanggal)) {
               await loadBkStudents();
             } else {
               bk.students = [];
@@ -1467,6 +1925,16 @@
             ev.preventDefault();
             if (bk.saving) return;
             bk.alert = null;
+            const tglCheck = syncAndValidateDate('ajBkTanggal', {
+              maxIso: todayJakarta(),
+              required: true,
+              setIso: (v) => { bk.tanggal = v; }
+            });
+            if (!tglCheck.ok) {
+              bk.alert = { type: 'err', message: tglCheck.error };
+              render();
+              return;
+            }
             if (!bk.classId || !bk.tanggal) {
               bk.alert = { type: 'err', message: 'Kelas dan tanggal wajib dipilih.' };
               render();
@@ -1515,17 +1983,27 @@
         // History filter & cancel
         const hForm = container.querySelector('#ajBkHistForm');
         const hCls = container.querySelector('#ajBkHistClass');
-        const hM = container.querySelector('#ajBkHistMulai');
-        const hS = container.querySelector('#ajBkHistSelesai');
         const hInc = container.querySelector('#ajBkHistIncInactive');
 
         if (hCls) hCls.onchange = () => { bk.histClassId = hCls.value; };
-        if (hM) hM.onchange = () => { bk.histMulai = hM.value; };
-        if (hS) hS.onchange = () => { bk.histSelesai = hS.value; };
+        bindDateField('ajBkHistMulai', { getIso: () => bk.histMulai, setIso: (v) => { bk.histMulai = v; } });
+        bindDateField('ajBkHistSelesai', { getIso: () => bk.histSelesai, setIso: (v) => { bk.histSelesai = v; } });
         if (hInc) hInc.onchange = () => { bk.histIncludeInactive = !!hInc.checked; };
         if (hForm) {
           hForm.onsubmit = async (ev) => {
             ev.preventDefault();
+            const c1 = syncAndValidateDate('ajBkHistMulai', { setIso: (v) => { bk.histMulai = v; } });
+            const c2 = syncAndValidateDate('ajBkHistSelesai', { setIso: (v) => { bk.histSelesai = v; } });
+            if (!c1.ok || !c2.ok) {
+              bk.histError = !c1.ok ? c1.error : c2.error;
+              render();
+              return;
+            }
+            if (bk.histMulai && bk.histSelesai && bk.histSelesai < bk.histMulai) {
+              bk.histError = 'Tanggal selesai tidak boleh lebih awal dari tanggal mulai.';
+              render();
+              return;
+            }
             await loadBkHistory();
           };
         }
@@ -1554,13 +2032,11 @@
         const rk = state.rk;
         const form = container.querySelector('#ajRkForm');
         const clsEl = container.querySelector('#ajRkClass');
-        const mEl = container.querySelector('#ajRkMulai');
-        const sEl = container.querySelector('#ajRkSelesai');
         const subEl = container.querySelector('#ajRkSubjectFilter');
 
         if (clsEl) clsEl.onchange = () => { rk.classId = clsEl.value; };
-        if (mEl) mEl.onchange = () => { rk.tanggalMulai = mEl.value; };
-        if (sEl) sEl.onchange = () => { rk.tanggalSelesai = sEl.value; };
+        bindDateField('ajRkMulai', { required: true, getIso: () => rk.tanggalMulai, setIso: (v) => { rk.tanggalMulai = v; } });
+        bindDateField('ajRkSelesai', { required: true, getIso: () => rk.tanggalSelesai, setIso: (v) => { rk.tanggalSelesai = v; } });
         if (subEl) {
           subEl.onchange = () => {
             rk.subjectFilter = subEl.value;
@@ -1571,6 +2047,13 @@
         if (form) {
           form.onsubmit = async (ev) => {
             ev.preventDefault();
+            const c1 = syncAndValidateDate('ajRkMulai', { required: true, setIso: (v) => { rk.tanggalMulai = v; } });
+            const c2 = syncAndValidateDate('ajRkSelesai', { required: true, setIso: (v) => { rk.tanggalSelesai = v; } });
+            if (!c1.ok || !c2.ok) {
+              rk.error = !c1.ok ? c1.error : c2.error;
+              render();
+              return;
+            }
             await loadRecap();
           };
         }
@@ -1586,25 +2069,27 @@
       function bindPeriodEvents() {
         const sp = state.sp;
         const ayEl = container.querySelector('#ajSpAy');
-        const mEl = container.querySelector('#ajSpMulai');
-        const sEl = container.querySelector('#ajSpSelesai');
         const actEl = container.querySelector('#ajSpActive');
         const form = container.querySelector('#ajSpForm');
 
         if (ayEl) {
           ayEl.onchange = () => {
             selectPeriodForForm(ayEl.value);
+            clearDateError('ajSpMulai');
+            clearDateError('ajSpSelesai');
             sp.alert = null;
             render();
           };
         }
-        if (mEl) mEl.onchange = () => { sp.tanggalMulai = mEl.value; };
-        if (sEl) sEl.onchange = () => { sp.tanggalSelesai = sEl.value; };
+        bindDateField('ajSpMulai', { required: true, getIso: () => sp.tanggalMulai, setIso: (v) => { sp.tanggalMulai = v; } });
+        bindDateField('ajSpSelesai', { required: true, getIso: () => sp.tanggalSelesai, setIso: (v) => { sp.tanggalSelesai = v; } });
         if (actEl) actEl.onchange = () => { sp.isActive = !!actEl.checked; };
 
         container.querySelectorAll('[data-sp-pick]').forEach(btn => {
           btn.onclick = () => {
             selectPeriodForForm(btn.dataset.spPick);
+            clearDateError('ajSpMulai');
+            clearDateError('ajSpSelesai');
             sp.alert = null;
             render();
           };
@@ -1615,6 +2100,13 @@
             ev.preventDefault();
             if (sp.saving) return;
             sp.alert = null;
+            const c1 = syncAndValidateDate('ajSpMulai', { required: true, setIso: (v) => { sp.tanggalMulai = v; } });
+            const c2 = syncAndValidateDate('ajSpSelesai', { required: true, setIso: (v) => { sp.tanggalSelesai = v; } });
+            if (!c1.ok || !c2.ok) {
+              sp.alert = { type: 'err', message: !c1.ok ? c1.error : c2.error };
+              render();
+              return;
+            }
             if (!sp.academicYearId || !sp.tanggalMulai || !sp.tanggalSelesai) {
               sp.alert = { type: 'err', message: 'Semester, tanggal mulai, dan tanggal selesai wajib diisi.' };
               render();
@@ -1653,6 +2145,8 @@
         const jf = state.jf;
         jf.editingJournalId = '';
         jf.editingMeta = null;
+        jf.selectedScheduleId = '';
+        jf.manualMode = false;
         jf.jamMulai = 1;
         jf.jamSelesai = 2;
         jf.materi = '';
@@ -1673,6 +2167,10 @@
         state.teacherAssignments = [];
         state.jf.editingJournalId = '';
         state.jf.editingMeta = null;
+        state.jf.selectedScheduleId = '';
+        state.jf.manualMode = false;
+        state.jf.schedulesPayload = null;
+        state.jf.schedulesError = '';
         state.jf.assignmentId = '';
         state.jf.classId = '';
         state.jf.students = [];
@@ -1704,6 +2202,9 @@
       async function openJournalEdit(journal) {
         const jf = state.jf;
         jf.editingJournalId = journal.journal_id;
+        jf.selectedScheduleId = '';
+        jf.manualMode = false;
+        clearDateError('ajJfTanggal');
         jf.editingMeta = {
           nama_kelas: journal.nama_kelas,
           subject_nama: journal.subject_nama,
@@ -1793,6 +2294,46 @@
         } finally {
           jf.studentsLoading = false;
           render();
+        }
+      }
+
+      async function loadTeacherSchedulesOnDate() {
+        const jf = state.jf;
+        if (jf.editingJournalId) return;
+        if (!jf.tanggal || !isValidIsoDate(jf.tanggal) || jf.tanggal > todayJakarta()) {
+          jf.schedulesPayload = null;
+          jf.schedulesError = '';
+          jf.selectedScheduleId = '';
+          jf.schedulesLoading = false;
+          render();
+          return;
+        }
+        const reqSeq = ++jf.schedulesSeq;
+        jf.schedulesLoading = true;
+        jf.schedulesError = '';
+        render();
+        try {
+          const data = await callApi('get_teacher_schedule_on_date', {
+            tanggal: jf.tanggal,
+            teacher_user_id: session.user_id || null
+          });
+          if (!isAlive() || reqSeq !== jf.schedulesSeq) return;
+          jf.schedulesPayload = data || null;
+          const list = (data && Array.isArray(data.schedules)) ? data.schedules : [];
+          if (jf.selectedScheduleId) {
+            const stillOpen = list.some(s => String(s.schedule_id) === String(jf.selectedScheduleId) && s.has_journal !== true);
+            if (!stillOpen) jf.selectedScheduleId = '';
+          }
+        } catch (err) {
+          if (!isAlive() || reqSeq !== jf.schedulesSeq) return;
+          jf.schedulesPayload = null;
+          jf.schedulesError = (err && err.message) ? err.message : 'Gagal memuat jadwal.';
+          jf.selectedScheduleId = '';
+        } finally {
+          if (isAlive() && reqSeq === jf.schedulesSeq) {
+            jf.schedulesLoading = false;
+            render();
+          }
         }
       }
 
@@ -2016,9 +2557,18 @@
           state.jf.classId = state.teacherAssignments[0].class_id;
         }
 
-        if (state.activeTab === 'jurnal-form' && state.jf.assignmentId && state.jf.classId && state.jf.tanggal) {
-          await loadJournalStudents(false);
-          return;
+        if (state.activeTab === 'jurnal-form') {
+          const initTasks = [];
+          if (!state.jf.editingJournalId && (isGuru || isServer)) {
+            initTasks.push(loadTeacherSchedulesOnDate());
+          }
+          if (state.jf.assignmentId && state.jf.classId && state.jf.tanggal && isValidIsoDate(state.jf.tanggal)) {
+            initTasks.push(loadJournalStudents(false));
+          }
+          if (initTasks.length) {
+            await Promise.all(initTasks);
+            return;
+          }
         }
         if (state.activeTab === 'jurnal-list') {
           await loadJournals();

@@ -163,6 +163,82 @@
     return dt.getUTCFullYear() === y && dt.getUTCMonth() === mo - 1 && dt.getUTCDate() === d;
   }
 
+  const CALENDAR_SVG =
+    '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    '<rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect>' +
+    '<line x1="16" y1="2" x2="16" y2="6"></line>' +
+    '<line x1="8" y1="2" x2="8" y2="6"></line>' +
+    '<line x1="3" y1="10" x2="21" y2="10"></line>' +
+    '</svg>';
+
+  function isoToDDMMYYYY(iso) {
+    const s = String(iso || '').trim().slice(0, 10);
+    if (!isValidIsoDate(s)) return '';
+    const [y, m, d] = s.split('-');
+    return `${d}-${m}-${y}`;
+  }
+
+  function normalizeDateInputText(raw) {
+    const s = String(raw ?? '').trim();
+    if (!s) return '';
+    if (/^\d{8}$/.test(s)) {
+      return `${s.slice(0, 2)}-${s.slice(2, 4)}-${s.slice(4, 8)}`;
+    }
+    return s;
+  }
+
+  function parseDDMMYYYY(raw, maxIso = '') {
+    const normalized = normalizeDateInputText(raw);
+    if (!normalized) {
+      return { ok: true, empty: true, iso: '', display: '', error: '' };
+    }
+    const m = normalized.match(/^(\d{2})-(\d{2})-(\d{4})$/);
+    if (!m) {
+      return { ok: false, empty: false, iso: '', display: normalized, error: 'Format tanggal harus DD-MM-YYYY (contoh: 15-08-2026).' };
+    }
+    const d = Number(m[1]), mo = Number(m[2]), y = Number(m[3]);
+    const dt = new Date(Date.UTC(y, mo - 1, d));
+    if (y < 1900 || y > 2100 || dt.getUTCFullYear() !== y || dt.getUTCMonth() !== mo - 1 || dt.getUTCDate() !== d) {
+      return { ok: false, empty: false, iso: '', display: normalized, error: 'Tanggal tidak valid.' };
+    }
+    const iso = `${m[3]}-${m[2]}-${m[1]}`;
+    if (maxIso && isValidIsoDate(maxIso) && iso > maxIso) {
+      return { ok: false, empty: false, iso: '', display: normalized, error: `Tanggal tidak boleh melebihi ${isoToDDMMYYYY(maxIso)}.` };
+    }
+    return { ok: true, empty: false, iso, display: `${m[1]}-${m[2]}-${m[3]}`, error: '' };
+  }
+
+  function renderDateFieldHtml({ id, isoValue, maxIso = '', required = false, rawValue = null, error = '' }) {
+    const displayVal = error && rawValue !== null ? rawValue : isoToDDMMYYYY(isoValue);
+    const nativeVal = isValidIsoDate(isoValue) ? String(isoValue).slice(0, 10) : '';
+    return `
+      <div class="sp-date-wrap" data-sp-date-wrap="${esc(id)}">
+        <input type="text"
+               id="${esc(id)}"
+               class="sp-date-text ${error ? 'sp-date-invalid' : ''}"
+               inputmode="numeric"
+               autocomplete="off"
+               maxlength="10"
+               placeholder="DD-MM-YYYY"
+               value="${esc(displayVal)}"
+               data-sp-date-text="${esc(id)}"
+               data-sp-date-max="${esc(maxIso)}"
+               ${required ? 'required' : ''} />
+        <button type="button" class="sp-date-btn" data-sp-date-btn="${esc(id)}" aria-label="Pilih tanggal dari kalender" title="Pilih dari kalender">
+          ${CALENDAR_SVG}
+          <input type="date"
+                 class="sp-date-native"
+                 tabindex="-1"
+                 aria-hidden="true"
+                 value="${esc(nativeVal)}"
+                 ${maxIso ? `max="${esc(maxIso)}"` : ''}
+                 data-sp-date-native="${esc(id)}" />
+        </button>
+      </div>
+      <div class="sp-date-err" id="${esc(id)}Err" role="alert" ${error ? '' : 'hidden'}>${esc(error || '')}</div>
+    `;
+  }
+
   function isValidHHMM(val) {
     const s = String(val || '').trim();
     const m = s.match(/^(\d{2}):(\d{2})$/);
@@ -224,6 +300,9 @@
         assignments: [],
         classesLoadedForAy: '',
         assignmentsLoadedForAy: '',
+        // Shared date validation tracking (DD-MM-YYYY inputs)
+        dateErrors: {},
+        dateRaw: {},
         // Feedback global per tab
         daily: {
           tanggal: today,
@@ -313,6 +392,147 @@
 
       function getSelectedSemester() {
         return state.semesters.find((s) => s.academic_year_id === state.selectedAyId) || null;
+      }
+
+      function dateField(id, isoValue, opts = {}) {
+        return renderDateFieldHtml({
+          id,
+          isoValue,
+          maxIso: opts.maxIso || '',
+          required: Boolean(opts.required),
+          rawValue: Object.prototype.hasOwnProperty.call(state.dateRaw, id) ? state.dateRaw[id] : null,
+          error: state.dateErrors[id] || ''
+        });
+      }
+
+      function setDateFieldErrorDom(id, errMsg) {
+        const textEl = container.querySelector(`#${id}`);
+        const errEl = container.querySelector(`#${id}Err`);
+        if (textEl) textEl.classList.toggle('sp-date-invalid', Boolean(errMsg));
+        if (errEl) {
+          errEl.textContent = errMsg || '';
+          errEl.hidden = !errMsg;
+        }
+      }
+
+      function clearDateError(id) {
+        delete state.dateErrors[id];
+        delete state.dateRaw[id];
+      }
+
+      function syncAndValidateDate(id, { maxIso = '', required = false, setIso }) {
+        const textEl = container.querySelector(`#${id}`);
+        if (!textEl) return { ok: true, iso: '' };
+        const parsed = parseDDMMYYYY(textEl.value, maxIso);
+        if (!parsed.ok) {
+          state.dateErrors[id] = parsed.error;
+          state.dateRaw[id] = parsed.display;
+          setDateFieldErrorDom(id, parsed.error);
+          return { ok: false, iso: '', error: parsed.error };
+        }
+        if (required && parsed.empty) {
+          const msg = 'Tanggal wajib diisi (format DD-MM-YYYY).';
+          state.dateErrors[id] = msg;
+          state.dateRaw[id] = '';
+          setDateFieldErrorDom(id, msg);
+          return { ok: false, iso: '', error: msg };
+        }
+        clearDateError(id);
+        textEl.value = parsed.display;
+        setDateFieldErrorDom(id, '');
+        const nativeEl = container.querySelector(`[data-sp-date-native="${id}"]`);
+        if (nativeEl) nativeEl.value = parsed.iso;
+        if (setIso) setIso(parsed.iso);
+        return { ok: true, iso: parsed.iso, error: '' };
+      }
+
+      function bindDateField(id, { maxIso = '', required = false, getIso, setIso, onValidChange }) {
+        const textEl = container.querySelector(`#${id}`);
+        const btnEl = container.querySelector(`[data-sp-date-btn="${id}"]`);
+        const nativeEl = container.querySelector(`[data-sp-date-native="${id}"]`);
+        if (!textEl) return;
+
+        const commitText = async () => {
+          const prevIso = getIso ? String(getIso() || '') : '';
+          const parsed = parseDDMMYYYY(textEl.value, maxIso);
+          if (!parsed.ok) {
+            state.dateErrors[id] = parsed.error;
+            state.dateRaw[id] = parsed.display;
+            setDateFieldErrorDom(id, parsed.error);
+            return;
+          }
+          if (required && parsed.empty) {
+            const msg = 'Tanggal wajib diisi (format DD-MM-YYYY).';
+            state.dateErrors[id] = msg;
+            state.dateRaw[id] = '';
+            setDateFieldErrorDom(id, msg);
+            return;
+          }
+          clearDateError(id);
+          textEl.value = parsed.display;
+          setDateFieldErrorDom(id, '');
+          if (nativeEl) nativeEl.value = parsed.iso;
+          if (setIso) setIso(parsed.iso);
+          if (onValidChange && parsed.iso !== prevIso) {
+            await onValidChange(parsed.iso);
+          }
+        };
+
+        textEl.oninput = () => {
+          state.dateRaw[id] = textEl.value;
+          if (state.dateErrors[id]) {
+            const check = parseDDMMYYYY(textEl.value, maxIso);
+            if (check.ok && (!required || !check.empty)) {
+              clearDateError(id);
+              setDateFieldErrorDom(id, '');
+            }
+          }
+        };
+        textEl.onchange = () => { commitText(); };
+        textEl.onblur = () => {
+          if (state.dateRaw[id] !== undefined) commitText();
+        };
+
+        if (btnEl && nativeEl) {
+          btnEl.onclick = (ev) => {
+            if (ev.target === nativeEl) return;
+            try {
+              if (typeof nativeEl.showPicker === 'function') nativeEl.showPicker();
+              else nativeEl.click();
+            } catch (_) {
+              nativeEl.focus();
+            }
+          };
+          nativeEl.onchange = async () => {
+            const val = String(nativeEl.value || '').trim();
+            if (!val) {
+              if (required) return;
+              const prevIso = getIso ? String(getIso() || '') : '';
+              clearDateError(id);
+              textEl.value = '';
+              setDateFieldErrorDom(id, '');
+              if (setIso) setIso('');
+              if (onValidChange && prevIso !== '') await onValidChange('');
+              return;
+            }
+            if (!isValidIsoDate(val)) return;
+            if (maxIso && isValidIsoDate(maxIso) && val > maxIso) {
+              const msg = `Tanggal tidak boleh melebihi ${isoToDDMMYYYY(maxIso)}.`;
+              state.dateErrors[id] = msg;
+              state.dateRaw[id] = isoToDDMMYYYY(val);
+              setDateFieldErrorDom(id, msg);
+              return;
+            }
+            const prevIso = getIso ? String(getIso() || '') : '';
+            clearDateError(id);
+            textEl.value = isoToDDMMYYYY(val);
+            setDateFieldErrorDom(id, '');
+            if (setIso) setIso(val);
+            if (onValidChange && val !== prevIso) {
+              await onValidChange(val);
+            }
+          };
+        }
       }
 
       function getActiveDays() {
@@ -447,8 +667,17 @@
       }
 
       async function refreshDaily() {
+        const chk = syncAndValidateDate('jpDailyDate', {
+          required: true,
+          setIso: (v) => { state.daily.tanggal = v; }
+        });
+        if (!chk.ok) {
+          state.daily.error = chk.error;
+          render();
+          return;
+        }
         if (!isValidIsoDate(state.daily.tanggal)) {
-          state.daily.error = 'Tanggal wajib diisi dengan format YYYY-MM-DD.';
+          state.daily.error = 'Tanggal wajib diisi dengan format DD-MM-YYYY.';
           render();
           return;
         }
@@ -474,6 +703,14 @@
       }
 
       async function refreshScheduleList() {
+        const effChk = syncAndValidateDate('jpListEffective', {
+          setIso: (v) => { state.list.effectiveOn = v; }
+        });
+        if (!effChk.ok) {
+          state.list.error = effChk.error;
+          render();
+          return;
+        }
         if (!state.selectedAyId) {
           state.list.rows = [];
           state.list.error = '';
@@ -507,8 +744,15 @@
 
       async function refreshUnfilled() {
         const u = state.unfilled;
+        const c1 = syncAndValidateDate('jpUfStart', { required: true, setIso: (v) => { u.tanggalMulai = v; } });
+        const c2 = syncAndValidateDate('jpUfEnd', { required: true, setIso: (v) => { u.tanggalSelesai = v; } });
+        if (!c1.ok || !c2.ok) {
+          u.error = !c1.ok ? c1.error : c2.error;
+          render();
+          return;
+        }
         if (!isValidIsoDate(u.tanggalMulai) || !isValidIsoDate(u.tanggalSelesai)) {
-          u.error = 'Tanggal mulai dan tanggal selesai wajib diisi (format YYYY-MM-DD).';
+          u.error = 'Tanggal mulai dan tanggal selesai wajib diisi (format DD-MM-YYYY).';
           render();
           return;
         }
@@ -547,6 +791,13 @@
 
       async function refreshHolidays() {
         const st = state.settings;
+        const c1 = syncAndValidateDate('jpHolFilterStart', { setIso: (v) => { st.holidaysFilterStart = v; } });
+        const c2 = syncAndValidateDate('jpHolFilterEnd', { setIso: (v) => { st.holidaysFilterEnd = v; } });
+        if (!c1.ok || !c2.ok) {
+          st.holidaysError = !c1.ok ? c1.error : c2.error;
+          render();
+          return;
+        }
         if (st.holidaysFilterStart && st.holidaysFilterEnd && st.holidaysFilterEnd < st.holidaysFilterStart) {
           st.holidaysError = 'Tanggal selesai tidak boleh lebih awal dari tanggal mulai.';
           render();
@@ -748,8 +999,8 @@
             <p class="muted">Lihat jadwal mengajar pada tanggal tertentu lengkap dengan status hari libur dan pengisian jurnal.</p>
             <div class="form-grid jp-filter-grid">
               <div>
-                <label for="jpDailyDate">Tanggal</label>
-                <input id="jpDailyDate" type="date" value="${esc(d.tanggal)}" />
+                <label for="jpDailyDate">Tanggal (DD-MM-YYYY)</label>
+                ${dateField('jpDailyDate', d.tanggal, { required: true })}
               </div>
               ${canSeeAllSchool ? `
                 <div>
@@ -879,8 +1130,8 @@
                 <select id="jpListDay">${renderDayOptions(l.dayOfWeek, false, 'Semua hari')}</select>
               </div>
               <div>
-                <label for="jpListEffective">Berlaku Pada Tanggal</label>
-                <input id="jpListEffective" type="date" value="${esc(l.effectiveOn)}" />
+                <label for="jpListEffective">Berlaku Pada Tanggal (DD-MM-YYYY)</label>
+                ${dateField('jpListEffective', l.effectiveOn)}
               </div>
             </div>
             <div class="aj-filter-end jp-mt-10">
@@ -945,12 +1196,12 @@
                   <select id="jpFormJamSelesai" required>${renderJamSlotOptions(f.dayOfWeek, f.jamSelesai)}</select>
                 </div>
                 <div>
-                  <label for="jpFormStart">Berlaku Mulai</label>
-                  <input id="jpFormStart" type="date" value="${esc(f.berlakuMulai)}" required />
+                  <label for="jpFormStart">Berlaku Mulai (DD-MM-YYYY)</label>
+                  ${dateField('jpFormStart', f.berlakuMulai, { required: true })}
                 </div>
                 <div>
-                  <label for="jpFormEnd">Berlaku Sampai (Opsional)</label>
-                  <input id="jpFormEnd" type="date" value="${esc(f.berlakuSampai)}" />
+                  <label for="jpFormEnd">Berlaku Sampai (Opsional, DD-MM-YYYY)</label>
+                  ${dateField('jpFormEnd', f.berlakuSampai)}
                 </div>
               </div>
               <div class="jp-save-bar">
@@ -1009,12 +1260,12 @@
             <p class="muted">Memantau jadwal yang jam selesainya sudah lewat (WIB) tetapi belum memiliki jurnal aktif. Rentang maksimal 366 hari.</p>
             <div class="form-grid jp-filter-grid">
               <div>
-                <label for="jpUfStart">Tanggal Mulai</label>
-                <input id="jpUfStart" type="date" value="${esc(u.tanggalMulai)}" required />
+                <label for="jpUfStart">Tanggal Mulai (DD-MM-YYYY)</label>
+                ${dateField('jpUfStart', u.tanggalMulai, { required: true })}
               </div>
               <div>
-                <label for="jpUfEnd">Tanggal Selesai</label>
-                <input id="jpUfEnd" type="date" value="${esc(u.tanggalSelesai)}" required />
+                <label for="jpUfEnd">Tanggal Selesai (DD-MM-YYYY)</label>
+                ${dateField('jpUfEnd', u.tanggalSelesai, { required: true })}
               </div>
               <div>
                 <label for="jpUfAy">Semester (Opsional)</label>
@@ -1071,12 +1322,12 @@
             <form id="jpHolidayForm">
               <div class="form-grid">
                 <div>
-                  <label for="jpHolStart">Tanggal Mulai Libur</label>
-                  <input id="jpHolStart" type="date" value="${esc(hf.tanggalMulai)}" required />
+                  <label for="jpHolStart">Tanggal Mulai Libur (DD-MM-YYYY)</label>
+                  ${dateField('jpHolStart', hf.tanggalMulai, { required: true })}
                 </div>
                 <div>
-                  <label for="jpHolEnd">Tanggal Selesai (Opsional)</label>
-                  <input id="jpHolEnd" type="date" value="${esc(hf.tanggalSelesai)}" />
+                  <label for="jpHolEnd">Tanggal Selesai (Opsional, DD-MM-YYYY)</label>
+                  ${dateField('jpHolEnd', hf.tanggalSelesai)}
                 </div>
                 <div class="jp-col-span-2">
                   <label for="jpHolKet">Keterangan Libur (maks. 500 karakter)</label>
@@ -1102,12 +1353,12 @@
             <h3>Daftar Hari Libur</h3>
             <div class="form-grid jp-filter-grid">
               <div>
-                <label for="jpHolFilterStart">Dari Tanggal</label>
-                <input id="jpHolFilterStart" type="date" value="${esc(st.holidaysFilterStart)}" />
+                <label for="jpHolFilterStart">Dari Tanggal (DD-MM-YYYY)</label>
+                ${dateField('jpHolFilterStart', st.holidaysFilterStart)}
               </div>
               <div>
-                <label for="jpHolFilterEnd">Sampai Tanggal</label>
-                <input id="jpHolFilterEnd" type="date" value="${esc(st.holidaysFilterEnd)}" />
+                <label for="jpHolFilterEnd">Sampai Tanggal (DD-MM-YYYY)</label>
+                ${dateField('jpHolFilterEnd', st.holidaysFilterEnd)}
               </div>
             </div>
             <div class="aj-filter-end jp-mt-10">
@@ -1301,8 +1552,8 @@
                 ${m.error ? renderAlert('err', m.error) : ''}
                 <form id="jpEndForm">
                   <div>
-                    <label for="jpEndDate">Tanggal Terakhir Berlaku</label>
-                    <input id="jpEndDate" type="date" value="${esc(m.berlakuSampai)}" required />
+                    <label for="jpEndDate">Tanggal Terakhir Berlaku (DD-MM-YYYY)</label>
+                    ${dateField('jpEndDate', m.berlakuSampai, { required: true })}
                   </div>
                   <div class="jp-modal-actions">
                     <button id="jpModalCloseBtn" type="button" class="btn btn-outline" ${m.busy ? 'disabled' : ''}>Batal</button>
@@ -1330,12 +1581,12 @@
                 <form id="jpReplaceForm">
                   <div class="form-grid">
                     <div>
-                      <label for="jpRepDate">Tanggal Efektif Baru</label>
-                      <input id="jpRepDate" type="date" value="${esc(m.tanggalEfektif)}" required />
+                      <label for="jpRepDate">Tanggal Efektif Baru (DD-MM-YYYY)</label>
+                      ${dateField('jpRepDate', m.tanggalEfektif, { required: true })}
                     </div>
                     <div>
-                      <label for="jpRepEnd">Berlaku Sampai (Opsional)</label>
-                      <input id="jpRepEnd" type="date" value="${esc(m.berlakuSampai)}" />
+                      <label for="jpRepEnd">Berlaku Sampai (Opsional, DD-MM-YYYY)</label>
+                      ${dateField('jpRepEnd', m.berlakuSampai)}
                     </div>
                     <div class="jp-col-span-2">
                       <label for="jpRepAssignment">Pembagian Mengajar Aktif</label>
@@ -1467,14 +1718,20 @@
         });
 
         // --- TAB HARIAN ---
-        const dailyDate = $q('jpDailyDate');
-        if (dailyDate) dailyDate.onchange = () => { state.daily.tanggal = dailyDate.value; };
+        bindDateField('jpDailyDate', {
+          required: true,
+          getIso: () => state.daily.tanggal,
+          setIso: (v) => { state.daily.tanggal = v; }
+        });
         const dailyTeacher = $q('jpDailyTeacher');
         if (dailyTeacher) dailyTeacher.onchange = () => { state.daily.teacherUserId = dailyTeacher.value; };
         const dailyTodayBtn = $q('jpDailyTodayBtn');
         if (dailyTodayBtn) {
           dailyTodayBtn.onclick = () => {
+            clearDateError('jpDailyDate');
             state.daily.tanggal = todayJakarta();
+            const textEl = $q('jpDailyDate');
+            if (textEl) textEl.value = isoToDDMMYYYY(state.daily.tanggal);
             refreshDaily();
           };
         }
@@ -1488,8 +1745,10 @@
         if (listTeacher) listTeacher.onchange = () => { state.list.teacherUserId = listTeacher.value; };
         const listDay = $q('jpListDay');
         if (listDay) listDay.onchange = () => { state.list.dayOfWeek = listDay.value; };
-        const listEff = $q('jpListEffective');
-        if (listEff) listEff.onchange = () => { state.list.effectiveOn = listEff.value; };
+        bindDateField('jpListEffective', {
+          getIso: () => state.list.effectiveOn,
+          setIso: (v) => { state.list.effectiveOn = v; }
+        });
         const listInc = $q('jpListIncludeInactive');
         if (listInc) listInc.onchange = () => { state.list.includeInactive = listInc.checked; };
         const listLoadBtn = $q('jpListLoadBtn');
@@ -1522,6 +1781,7 @@
           btn.onclick = () => {
             const row = state.list.rows.find((x) => x.schedule_id === btn.dataset.jpEnd);
             if (!row) return;
+            clearDateError('jpEndDate');
             state.modal = {
               type: 'end',
               scheduleId: row.schedule_id,
@@ -1541,6 +1801,8 @@
             if (!row) return;
             await ensureSemesterScopedData(row.academic_year_id || state.selectedAyId);
             await refreshGlobalPeriodCache();
+            clearDateError('jpRepDate');
+            clearDateError('jpRepEnd');
             state.modal = {
               type: 'replace',
               oldScheduleId: row.schedule_id,
@@ -1580,10 +1842,15 @@
         }
         const formJamSelesai = $q('jpFormJamSelesai');
         if (formJamSelesai) formJamSelesai.onchange = () => { state.form.jamSelesai = formJamSelesai.value; };
-        const formStart = $q('jpFormStart');
-        if (formStart) formStart.onchange = () => { state.form.berlakuMulai = formStart.value; };
-        const formEnd = $q('jpFormEnd');
-        if (formEnd) formEnd.onchange = () => { state.form.berlakuSampai = formEnd.value; };
+        bindDateField('jpFormStart', {
+          required: true,
+          getIso: () => state.form.berlakuMulai,
+          setIso: (v) => { state.form.berlakuMulai = v; }
+        });
+        bindDateField('jpFormEnd', {
+          getIso: () => state.form.berlakuSampai,
+          setIso: (v) => { state.form.berlakuSampai = v; }
+        });
 
         const createForm = $q('jpCreateScheduleForm');
         if (createForm) {
@@ -1593,6 +1860,10 @@
             f.error = '';
             f.success = '';
             f.warning = null;
+
+            const c1 = syncAndValidateDate('jpFormStart', { required: true, setIso: (v) => { f.berlakuMulai = v; } });
+            const c2 = syncAndValidateDate('jpFormEnd', { setIso: (v) => { f.berlakuSampai = v; } });
+            if (!c1.ok || !c2.ok) { f.error = !c1.ok ? c1.error : c2.error; render(); return; }
 
             const jm = Number(f.jamMulai);
             const js = Number(f.jamSelesai);
@@ -1642,10 +1913,16 @@
         }
 
         // --- TAB UNFILLED ---
-        const ufStart = $q('jpUfStart');
-        if (ufStart) ufStart.onchange = () => { state.unfilled.tanggalMulai = ufStart.value; };
-        const ufEnd = $q('jpUfEnd');
-        if (ufEnd) ufEnd.onchange = () => { state.unfilled.tanggalSelesai = ufEnd.value; };
+        bindDateField('jpUfStart', {
+          required: true,
+          getIso: () => state.unfilled.tanggalMulai,
+          setIso: (v) => { state.unfilled.tanggalMulai = v; }
+        });
+        bindDateField('jpUfEnd', {
+          required: true,
+          getIso: () => state.unfilled.tanggalSelesai,
+          setIso: (v) => { state.unfilled.tanggalSelesai = v; }
+        });
         const ufAy = $q('jpUfAy');
         if (ufAy) ufAy.onchange = () => { state.unfilled.academicYearId = ufAy.value; };
         const ufClass = $q('jpUfClass');
@@ -1698,10 +1975,15 @@
         }
 
         // Holidays
-        const holStart = $q('jpHolStart');
-        if (holStart) holStart.onchange = () => { state.settings.holidayForm.tanggalMulai = holStart.value; };
-        const holEnd = $q('jpHolEnd');
-        if (holEnd) holEnd.onchange = () => { state.settings.holidayForm.tanggalSelesai = holEnd.value; };
+        bindDateField('jpHolStart', {
+          required: true,
+          getIso: () => state.settings.holidayForm.tanggalMulai,
+          setIso: (v) => { state.settings.holidayForm.tanggalMulai = v; }
+        });
+        bindDateField('jpHolEnd', {
+          getIso: () => state.settings.holidayForm.tanggalSelesai,
+          setIso: (v) => { state.settings.holidayForm.tanggalSelesai = v; }
+        });
         const holKet = $q('jpHolKet');
         if (holKet) holKet.oninput = () => { state.settings.holidayForm.keterangan = holKet.value; };
         const holActive = $q('jpHolActive');
@@ -1709,6 +1991,8 @@
         const holResetBtn = $q('jpHolResetBtn');
         if (holResetBtn) {
           holResetBtn.onclick = () => {
+            clearDateError('jpHolStart');
+            clearDateError('jpHolEnd');
             state.settings.holidayForm = {
               holidayId: '', tanggalMulai: todayJakarta(), tanggalSelesai: '', keterangan: '', isActive: true, saving: false, error: '', success: ''
             };
@@ -1722,6 +2006,13 @@
             const hf = state.settings.holidayForm;
             hf.error = '';
             hf.success = '';
+            const c1 = syncAndValidateDate('jpHolStart', { required: true, setIso: (v) => { hf.tanggalMulai = v; } });
+            const c2 = syncAndValidateDate('jpHolEnd', { setIso: (v) => { hf.tanggalSelesai = v; } });
+            if (!c1.ok || !c2.ok) {
+              hf.error = !c1.ok ? c1.error : c2.error;
+              render();
+              return;
+            }
             const start = String(hf.tanggalMulai || '').trim();
             const end = optNull(hf.tanggalSelesai) || start;
             const ket = String(hf.keterangan || '').trim();
@@ -1765,10 +2056,14 @@
             }
           };
         }
-        const holFStart = $q('jpHolFilterStart');
-        if (holFStart) holFStart.onchange = () => { state.settings.holidaysFilterStart = holFStart.value; };
-        const holFEnd = $q('jpHolFilterEnd');
-        if (holFEnd) holFEnd.onchange = () => { state.settings.holidaysFilterEnd = holFEnd.value; };
+        bindDateField('jpHolFilterStart', {
+          getIso: () => state.settings.holidaysFilterStart,
+          setIso: (v) => { state.settings.holidaysFilterStart = v; }
+        });
+        bindDateField('jpHolFilterEnd', {
+          getIso: () => state.settings.holidaysFilterEnd,
+          setIso: (v) => { state.settings.holidaysFilterEnd = v; }
+        });
         const holInc = $q('jpHolIncludeInactive');
         if (holInc) holInc.onchange = () => { state.settings.holidaysIncludeInactive = Boolean(holInc.checked); };
         const holLoadBtn = $q('jpHolLoadBtn');
@@ -1778,6 +2073,8 @@
           btn.onclick = () => {
             const h = state.settings.holidays.find((x) => x.holiday_id === btn.dataset.jpHolEdit);
             if (!h) return;
+            clearDateError('jpHolStart');
+            clearDateError('jpHolEnd');
             state.settings.holidayForm = {
               holidayId: h.holiday_id,
               tanggalMulai: h.tanggal_mulai,
@@ -1963,6 +2260,9 @@
         if (closeBtn) {
           closeBtn.onclick = () => {
             if (state.modal && state.modal.busy) return;
+            clearDateError('jpEndDate');
+            clearDateError('jpRepDate');
+            clearDateError('jpRepEnd');
             state.modal = null;
             render();
           };
@@ -1984,15 +2284,24 @@
             }
           };
         }
-        const endDate = $q('jpEndDate');
-        if (endDate && state.modal && state.modal.type === 'end') {
-          endDate.onchange = () => { state.modal.berlakuSampai = endDate.value; };
+        if (state.modal && state.modal.type === 'end') {
+          bindDateField('jpEndDate', {
+            required: true,
+            getIso: () => state.modal.berlakuSampai,
+            setIso: (v) => { state.modal.berlakuSampai = v; }
+          });
         }
         const endForm = $q('jpEndForm');
         if (endForm && state.modal && state.modal.type === 'end') {
           endForm.onsubmit = async (e) => {
             e.preventDefault();
             const m = state.modal;
+            const chk = syncAndValidateDate('jpEndDate', { required: true, setIso: (v) => { m.berlakuSampai = v; } });
+            if (!chk.ok) {
+              m.error = chk.error;
+              render();
+              return;
+            }
             if (!isValidIsoDate(m.berlakuSampai)) {
               m.error = 'Tanggal berakhir tidak valid.';
               render();
@@ -2025,13 +2334,16 @@
           };
         }
 
-        const repDate = $q('jpRepDate');
-        if (repDate && state.modal && state.modal.type === 'replace') {
-          repDate.onchange = () => { state.modal.tanggalEfektif = repDate.value; };
-        }
-        const repEnd = $q('jpRepEnd');
-        if (repEnd && state.modal && state.modal.type === 'replace') {
-          repEnd.onchange = () => { state.modal.berlakuSampai = repEnd.value; };
+        if (state.modal && state.modal.type === 'replace') {
+          bindDateField('jpRepDate', {
+            required: true,
+            getIso: () => state.modal.tanggalEfektif,
+            setIso: (v) => { state.modal.tanggalEfektif = v; }
+          });
+          bindDateField('jpRepEnd', {
+            getIso: () => state.modal.berlakuSampai,
+            setIso: (v) => { state.modal.berlakuSampai = v; }
+          });
         }
         const repAssign = $q('jpRepAssignment');
         if (repAssign && state.modal && state.modal.type === 'replace') {
@@ -2066,6 +2378,13 @@
           repForm.onsubmit = async (e) => {
             e.preventDefault();
             const m = state.modal;
+            const c1 = syncAndValidateDate('jpRepDate', { required: true, setIso: (v) => { m.tanggalEfektif = v; } });
+            const c2 = syncAndValidateDate('jpRepEnd', { setIso: (v) => { m.berlakuSampai = v; } });
+            if (!c1.ok || !c2.ok) {
+              m.error = !c1.ok ? c1.error : c2.error;
+              render();
+              return;
+            }
             const jm = Number(m.jamMulai);
             const js = Number(m.jamSelesai);
             if (!isValidIsoDate(m.tanggalEfektif)) { m.error = 'Tanggal efektif tidak valid.'; render(); return; }
