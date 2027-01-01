@@ -18,6 +18,13 @@ const MAX_SHORT_TEXT_LENGTH = 500;
 const MAX_ATTENDANCE_ROWS = 500;
 const ABSENSI_DB_ERROR_MSG = "Terjadi kesalahan saat memproses data absensi. Silakan coba lagi.";
 const JADWAL_DB_ERROR_MSG = "Terjadi kesalahan saat memproses data jadwal pelajaran. Silakan coba lagi.";
+const PENILAIAN_DB_ERROR_MSG = "Terjadi kesalahan saat memproses data penilaian. Silakan coba lagi.";
+const PENILAIAN_JENIS = new Set(["FORMATIF", "SUMATIF_MATERI", "STS", "ASAS"]);
+const PENILAIAN_REMEDIAL_MODES = new Set(["BATAS_KKTP", "NILAI_TERTINGGI"]);
+const PENILAIAN_MAX_OBJECTIVE_IDS = 50;
+const PENILAIAN_MAX_SCORE_ROWS = 500;
+const PENILAIAN_READ_ROLES = ["SERVER", "WAKA_KURIKULUM", "KEPALA_SEKOLAH", "WALI_KELAS", "GURU_MAPEL"];
+const PENILAIAN_OVERVIEW_ROLES = ["SERVER", "WAKA_KURIKULUM", "KEPALA_SEKOLAH", "WALI_KELAS"];
 const MAX_LABEL_LENGTH = 100;
 
 const corsHeaders = {
@@ -225,6 +232,161 @@ function throwJadwalRpcError(error: { code?: string; message?: string }, context
   const e = new Error(JADWAL_DB_ERROR_MSG);
   (e as { code?: string }).code = "DB_ERROR";
   throw e;
+}
+
+// Helper validasi & penanganan error khusus Modul Penilaian
+function throwPenilaianRpcError(error: { code?: string; message?: string }, context: string): never {
+  if (error.code === "P0001") {
+    const e = new Error(error.message || PENILAIAN_DB_ERROR_MSG);
+    (e as { code?: string }).code = "P0001";
+    throw e;
+  }
+  console.error(`[penilaian:${context}]`, error);
+  const e = new Error(PENILAIAN_DB_ERROR_MSG);
+  (e as { code?: string }).code = "DB_ERROR";
+  throw e;
+}
+
+function validateStrictIntRange(
+  val: unknown,
+  label: string,
+  min: number,
+  max: number,
+  required = true
+): number | null {
+  if (val === undefined || val === null || (typeof val === "string" && val.trim() === "")) {
+    if (required) throw new Error(`${label} wajib diisi.`);
+    return null;
+  }
+  if (typeof val === "boolean") {
+    throw new Error(`${label} harus berupa bilangan bulat ${min} sampai ${max}.`);
+  }
+  let num: number;
+  if (typeof val === "number") {
+    if (!Number.isFinite(val) || !Number.isInteger(val)) {
+      throw new Error(`${label} harus berupa bilangan bulat ${min} sampai ${max}.`);
+    }
+    num = val;
+  } else if (typeof val === "string") {
+    const s = val.trim();
+    if (!/^\d+$/.test(s)) {
+      throw new Error(`${label} harus berupa bilangan bulat ${min} sampai ${max}.`);
+    }
+    num = parseInt(s, 10);
+  } else {
+    throw new Error(`${label} harus berupa bilangan bulat ${min} sampai ${max}.`);
+  }
+  if (num < min || num > max) {
+    throw new Error(`${label} harus berupa bilangan bulat ${min} sampai ${max}.`);
+  }
+  return num;
+}
+
+function validatePenilaianJenis(val: unknown, required = true): string | null {
+  if (val === undefined || val === null || (typeof val === "string" && val.trim() === "")) {
+    if (required) throw new Error("Jenis penilaian wajib diisi.");
+    return null;
+  }
+  if (typeof val !== "string") {
+    throw new Error("Jenis penilaian harus FORMATIF, SUMATIF_MATERI, STS, atau ASAS.");
+  }
+  const s = val.trim().toUpperCase();
+  if (!PENILAIAN_JENIS.has(s)) {
+    throw new Error("Jenis penilaian harus FORMATIF, SUMATIF_MATERI, STS, atau ASAS.");
+  }
+  return s;
+}
+
+function validateRemedialCapMode(val: unknown): string {
+  if (val === undefined || val === null || (typeof val === "string" && val.trim() === "")) {
+    return "BATAS_KKTP";
+  }
+  if (typeof val !== "string") {
+    throw new Error("Kebijakan remedial harus BATAS_KKTP atau NILAI_TERTINGGI.");
+  }
+  const s = val.trim().toUpperCase();
+  if (!PENILAIAN_REMEDIAL_MODES.has(s)) {
+    throw new Error("Kebijakan remedial harus BATAS_KKTP atau NILAI_TERTINGGI.");
+  }
+  return s;
+}
+
+function validateObjectiveIdsArray(raw: unknown): string[] {
+  if (raw === undefined || raw === null) return [];
+  if (!Array.isArray(raw)) {
+    throw new Error("Daftar Tujuan Pembelajaran (objective_ids) harus berupa array.");
+  }
+  if (raw.length > PENILAIAN_MAX_OBJECTIVE_IDS) {
+    throw new Error(`Maksimal ${PENILAIAN_MAX_OBJECTIVE_IDS} Tujuan Pembelajaran per penilaian.`);
+  }
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    const id = validateEntityId(raw[i], `objective_ids item ke-${i + 1}`, true) as string;
+    if (!seen.has(id)) {
+      seen.add(id);
+      out.push(id);
+    }
+  }
+  return out;
+}
+
+function validatePenilaianScoreRows(raw: unknown): Array<{
+  student_id: string;
+  nilai_asli: number | null;
+  nilai_remedial: number | null;
+  is_excluded: boolean;
+  excluded_reason: string | null;
+  catatan: string | null;
+}> {
+  if (!Array.isArray(raw) || raw.length === 0) {
+    throw new Error("Daftar nilai siswa wajib berupa array dan tidak boleh kosong.");
+  }
+  if (raw.length > PENILAIAN_MAX_SCORE_ROWS) {
+    throw new Error(`Maksimal ${PENILAIAN_MAX_SCORE_ROWS} baris nilai siswa per penyimpanan.`);
+  }
+  const seen = new Set<string>();
+  const normalized: Array<{
+    student_id: string;
+    nilai_asli: number | null;
+    nilai_remedial: number | null;
+    is_excluded: boolean;
+    excluded_reason: string | null;
+    catatan: string | null;
+  }> = [];
+  for (let i = 0; i < raw.length; i++) {
+    const item = raw[i];
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+      throw new Error(`Baris nilai ke-${i + 1} tidak valid.`);
+    }
+    const r = item as Record<string, unknown>;
+    const studentId = validateEntityId(r.student_id, `student_id baris ke-${i + 1}`, true) as string;
+    if (seen.has(studentId)) {
+      throw new Error(`Duplikat student_id (${studentId}) dalam satu kiriman nilai.`);
+    }
+    seen.add(studentId);
+    const isExcluded = validateOptionalBoolean(r.is_excluded, `is_excluded baris ke-${i + 1}`, false);
+    const excludedReason = validateBoundedText(r.excluded_reason, `Alasan pengecualian baris ke-${i + 1}`, 300, isExcluded);
+    const catatan = validateBoundedText(r.catatan, `Catatan baris ke-${i + 1}`, 300, false);
+    const nilaiAsli = isExcluded
+      ? null
+      : validateStrictIntRange(r.nilai_asli, `Nilai asli baris ke-${i + 1}`, 0, 100, false);
+    const nilaiRemedial = isExcluded
+      ? null
+      : validateStrictIntRange(r.nilai_remedial, `Nilai remedial baris ke-${i + 1}`, 0, 100, false);
+    if (!isExcluded && nilaiRemedial !== null && nilaiAsli === null) {
+      throw new Error(`Baris ke-${i + 1}: nilai asli wajib diisi sebelum memasukkan nilai remedial.`);
+    }
+    normalized.push({
+      student_id: studentId,
+      nilai_asli: nilaiAsli,
+      nilai_remedial: nilaiRemedial,
+      is_excluded: isExcluded,
+      excluded_reason: isExcluded ? excludedReason : null,
+      catatan
+    });
+  }
+  return normalized;
 }
 
 function validateDayOfWeek(val: unknown, label: string, required = true): number | null {
@@ -1944,6 +2106,409 @@ Deno.serve(async (req) => {
           p_academic_year_id: academicYearId
         });
         if (error) throwJadwalRpcError(error, "get_jadwal_assignments");
+        return jsonOk(Array.isArray(data) ? data : []);
+      }
+
+      // =========================================================================
+      // TAHAP 2: MODUL PENILAIAN
+      // - Identitas & peran diambil dari sesi di server (requireAuth)
+      // - Memanggil 21 fungsi rpc_* di penilaian.sql dengan service_role
+      // - Tidak mengubah action lama
+      // =========================================================================
+
+      case "get_penilaian_semesters": {
+        const auth = await requireAuth(sb, token);
+        requireAnyRole(auth, PENILAIAN_READ_ROLES);
+        const { data, error } = await sb.rpc("rpc_get_penilaian_semesters", {
+          p_inst_id: auth.institution_id,
+          p_actor_user_id: auth.user_id
+        });
+        if (error) throwPenilaianRpcError(error, "get_penilaian_semesters");
+        return jsonOk(Array.isArray(data) ? data : []);
+      }
+
+      case "get_penilaian_targets": {
+        const auth = await requireAuth(sb, token);
+        requireAnyRole(auth, PENILAIAN_READ_ROLES);
+        const academicYearId = validateEntityId(p.academic_year_id, "academic_year_id", true) as string;
+        const { data, error } = await sb.rpc("rpc_get_penilaian_targets", {
+          p_inst_id: auth.institution_id,
+          p_actor_user_id: auth.user_id,
+          p_academic_year_id: academicYearId
+        });
+        if (error) throwPenilaianRpcError(error, "get_penilaian_targets");
+        return jsonOk(Array.isArray(data) ? data : []);
+      }
+
+      case "get_grade_settings": {
+        const auth = await requireAuth(sb, token);
+        requireAnyRole(auth, PENILAIAN_READ_ROLES);
+        const academicYearId = validateEntityId(p.academic_year_id, "academic_year_id", true) as string;
+        const { data, error } = await sb.rpc("rpc_get_grade_settings", {
+          p_inst_id: auth.institution_id,
+          p_actor_user_id: auth.user_id,
+          p_academic_year_id: academicYearId
+        });
+        if (error) throwPenilaianRpcError(error, "get_grade_settings");
+        return jsonOk(data);
+      }
+
+      case "save_grade_settings": {
+        const auth = await requireAuth(sb, token);
+        requireRole(auth, "SERVER");
+        const academicYearId = validateEntityId(p.academic_year_id, "academic_year_id", true) as string;
+        const bobotMateri = validateStrictIntRange(p.bobot_materi, "Bobot Sumatif Materi", 0, 100, true) as number;
+        const bobotSts = validateStrictIntRange(p.bobot_sts, "Bobot STS", 0, 100, true) as number;
+        const bobotAsas = validateStrictIntRange(p.bobot_asas, "Bobot ASAS", 0, 100, true) as number;
+        if (bobotMateri + bobotSts + bobotAsas !== 100) {
+          throw new Error("Total bobot (Sumatif Materi + STS + ASAS) harus tepat 100%.");
+        }
+        const remedialCapMode = validateRemedialCapMode(p.remedial_cap_mode);
+        const { data, error } = await sb.rpc("rpc_save_grade_settings", {
+          p_inst_id: auth.institution_id,
+          p_actor_user_id: auth.user_id,
+          p_actor_username: auth.username,
+          p_academic_year_id: academicYearId,
+          p_bobot_materi: bobotMateri,
+          p_bobot_sts: bobotSts,
+          p_bobot_asas: bobotAsas,
+          p_remedial_cap_mode: remedialCapMode
+        });
+        if (error) throwPenilaianRpcError(error, "save_grade_settings");
+        return jsonOk(data);
+      }
+
+      case "set_grade_semester_lock": {
+        const auth = await requireAuth(sb, token);
+        requireRole(auth, "SERVER");
+        const academicYearId = validateEntityId(p.academic_year_id, "academic_year_id", true) as string;
+        if (typeof p.semester_locked !== "boolean") {
+          throw new Error("semester_locked wajib berupa boolean (true/false).");
+        }
+        const reason = validateBoundedText(p.reason, "Alasan", 500, !p.semester_locked);
+        if (!p.semester_locked && (!reason || reason.length < 5)) {
+          throw new Error("Alasan buka kunci semester wajib diisi (minimal 5 karakter).");
+        }
+        const { data, error } = await sb.rpc("rpc_set_grade_semester_lock", {
+          p_inst_id: auth.institution_id,
+          p_actor_user_id: auth.user_id,
+          p_actor_username: auth.username,
+          p_academic_year_id: academicYearId,
+          p_semester_locked: p.semester_locked,
+          p_reason: reason
+        });
+        if (error) throwPenilaianRpcError(error, "set_grade_semester_lock");
+        return jsonOk(data);
+      }
+
+      case "get_grade_kktp": {
+        const auth = await requireAuth(sb, token);
+        requireAnyRole(auth, PENILAIAN_READ_ROLES);
+        const academicYearId = validateEntityId(p.academic_year_id, "academic_year_id", true) as string;
+        const subjectId = validateEntityId(p.subject_id, "subject_id", false);
+        const tingkat = validateBoundedText(p.tingkat, "Tingkat", 50, false);
+        const { data, error } = await sb.rpc("rpc_get_grade_kktp", {
+          p_inst_id: auth.institution_id,
+          p_actor_user_id: auth.user_id,
+          p_academic_year_id: academicYearId,
+          p_subject_id: subjectId,
+          p_tingkat: tingkat
+        });
+        if (error) throwPenilaianRpcError(error, "get_grade_kktp");
+        return jsonOk(Array.isArray(data) ? data : []);
+      }
+
+      case "save_grade_kktp": {
+        const auth = await requireAuth(sb, token);
+        requireAnyRole(auth, ["SERVER", "WAKA_KURIKULUM"]);
+        const academicYearId = validateEntityId(p.academic_year_id, "academic_year_id", true) as string;
+        const subjectId = validateEntityId(p.subject_id, "subject_id", true) as string;
+        const tingkat = validateBoundedText(p.tingkat, "Tingkat", 50, true) as string;
+        const kktp = validateStrictIntRange(p.kktp, "Nilai KKTP", 0, 100, true) as number;
+        const { data, error } = await sb.rpc("rpc_save_grade_kktp", {
+          p_inst_id: auth.institution_id,
+          p_actor_user_id: auth.user_id,
+          p_actor_username: auth.username,
+          p_academic_year_id: academicYearId,
+          p_subject_id: subjectId,
+          p_tingkat: tingkat,
+          p_kktp: kktp
+        });
+        if (error) throwPenilaianRpcError(error, "save_grade_kktp");
+        return jsonOk(data);
+      }
+
+      case "get_learning_objectives": {
+        const auth = await requireAuth(sb, token);
+        requireAnyRole(auth, PENILAIAN_READ_ROLES);
+        const academicYearId = validateEntityId(p.academic_year_id, "academic_year_id", true) as string;
+        const subjectId = validateEntityId(p.subject_id, "subject_id", false);
+        const tingkat = validateBoundedText(p.tingkat, "Tingkat", 50, false);
+        const includeInactive = validateOptionalBoolean(p.include_inactive, "include_inactive", false);
+        const { data, error } = await sb.rpc("rpc_get_learning_objectives", {
+          p_inst_id: auth.institution_id,
+          p_actor_user_id: auth.user_id,
+          p_academic_year_id: academicYearId,
+          p_subject_id: subjectId,
+          p_tingkat: tingkat,
+          p_include_inactive: includeInactive
+        });
+        if (error) throwPenilaianRpcError(error, "get_learning_objectives");
+        return jsonOk(Array.isArray(data) ? data : []);
+      }
+
+      case "save_learning_objective": {
+        const auth = await requireAuth(sb, token);
+        requireAnyRole(auth, ["SERVER", "WAKA_KURIKULUM", "GURU_MAPEL"]);
+        const objectiveId = validateEntityId(p.objective_id, "objective_id", false);
+        const academicYearId = validateEntityId(p.academic_year_id, "academic_year_id", true) as string;
+        const subjectId = validateEntityId(p.subject_id, "subject_id", true) as string;
+        const tingkat = validateBoundedText(p.tingkat, "Tingkat", 50, true) as string;
+        const kode = validateBoundedText(p.kode, "Kode TP", 40, false);
+        const deskripsi = validateBoundedText(p.deskripsi, "Deskripsi TP", 500, true) as string;
+        const urutan = (validateStrictIntRange(p.urutan, "Urutan TP", 1, 999, false) ?? 1) as number;
+        const isActive = validateOptionalBoolean(p.is_active, "is_active", true);
+        const { data, error } = await sb.rpc("rpc_save_learning_objective", {
+          p_inst_id: auth.institution_id,
+          p_actor_user_id: auth.user_id,
+          p_actor_username: auth.username,
+          p_objective_id: objectiveId,
+          p_academic_year_id: academicYearId,
+          p_subject_id: subjectId,
+          p_tingkat: tingkat,
+          p_kode: kode,
+          p_deskripsi: deskripsi,
+          p_urutan: urutan,
+          p_is_active: isActive
+        });
+        if (error) throwPenilaianRpcError(error, "save_learning_objective");
+        return jsonOk(data);
+      }
+
+      case "cancel_learning_objective": {
+        const auth = await requireAuth(sb, token);
+        requireAnyRole(auth, ["SERVER", "WAKA_KURIKULUM", "GURU_MAPEL"]);
+        const objectiveId = validateEntityId(p.objective_id, "objective_id", true) as string;
+        const { data, error } = await sb.rpc("rpc_cancel_learning_objective", {
+          p_inst_id: auth.institution_id,
+          p_actor_user_id: auth.user_id,
+          p_actor_username: auth.username,
+          p_objective_id: objectiveId
+        });
+        if (error) throwPenilaianRpcError(error, "cancel_learning_objective");
+        return jsonOk(data);
+      }
+
+      case "get_assessments": {
+        const auth = await requireAuth(sb, token);
+        requireAnyRole(auth, PENILAIAN_READ_ROLES);
+        const academicYearId = validateEntityId(p.academic_year_id, "academic_year_id", true) as string;
+        const classId = validateEntityId(p.class_id, "class_id", true) as string;
+        const subjectId = validateEntityId(p.subject_id, "subject_id", true) as string;
+        const jenis = validatePenilaianJenis(p.jenis, false);
+        const includeInactive = validateOptionalBoolean(p.include_inactive, "include_inactive", false);
+        const { data, error } = await sb.rpc("rpc_get_assessments", {
+          p_inst_id: auth.institution_id,
+          p_actor_user_id: auth.user_id,
+          p_academic_year_id: academicYearId,
+          p_class_id: classId,
+          p_subject_id: subjectId,
+          p_jenis: jenis,
+          p_include_inactive: includeInactive
+        });
+        if (error) throwPenilaianRpcError(error, "get_assessments");
+        return jsonOk(Array.isArray(data) ? data : []);
+      }
+
+      case "save_assessment": {
+        const auth = await requireAuth(sb, token);
+        requireAnyRole(auth, ["SERVER", "GURU_MAPEL"]);
+        const assessmentId = validateEntityId(p.assessment_id, "assessment_id", false);
+        const academicYearId = validateEntityId(p.academic_year_id, "academic_year_id", true) as string;
+        const classId = validateEntityId(p.class_id, "class_id", true) as string;
+        const subjectId = validateEntityId(p.subject_id, "subject_id", true) as string;
+        const jenis = validatePenilaianJenis(p.jenis, true) as string;
+        const judul = validateBoundedText(p.judul, "Judul penilaian", 150, true) as string;
+        const tanggal = validateIsoDateYYYYMMDD(p.tanggal, "Tanggal penilaian", true) as string;
+        const keterangan = validateBoundedText(p.keterangan, "Keterangan penilaian", 500, false);
+        const objectiveIds = validateObjectiveIdsArray(p.objective_ids);
+        if (jenis === "SUMATIF_MATERI" && objectiveIds.length === 0) {
+          throw new Error("Setiap penilaian Sumatif Materi wajib dikaitkan dengan minimal satu Tujuan Pembelajaran (TP).");
+        }
+        const { data, error } = await sb.rpc("rpc_save_assessment", {
+          p_inst_id: auth.institution_id,
+          p_actor_user_id: auth.user_id,
+          p_actor_username: auth.username,
+          p_assessment_id: assessmentId,
+          p_academic_year_id: academicYearId,
+          p_class_id: classId,
+          p_subject_id: subjectId,
+          p_jenis: jenis,
+          p_judul: judul,
+          p_tanggal: tanggal,
+          p_keterangan: keterangan,
+          p_objective_ids: objectiveIds
+        });
+        if (error) throwPenilaianRpcError(error, "save_assessment");
+        return jsonOk(data);
+      }
+
+      case "cancel_assessment": {
+        const auth = await requireAuth(sb, token);
+        requireAnyRole(auth, ["SERVER", "GURU_MAPEL"]);
+        const assessmentId = validateEntityId(p.assessment_id, "assessment_id", true) as string;
+        const { data, error } = await sb.rpc("rpc_cancel_assessment", {
+          p_inst_id: auth.institution_id,
+          p_actor_user_id: auth.user_id,
+          p_actor_username: auth.username,
+          p_assessment_id: assessmentId
+        });
+        if (error) throwPenilaianRpcError(error, "cancel_assessment");
+        return jsonOk(data);
+      }
+
+      case "get_assessment_scores": {
+        const auth = await requireAuth(sb, token);
+        requireAnyRole(auth, PENILAIAN_READ_ROLES);
+        const assessmentId = validateEntityId(p.assessment_id, "assessment_id", true) as string;
+        const { data, error } = await sb.rpc("rpc_get_assessment_scores", {
+          p_inst_id: auth.institution_id,
+          p_actor_user_id: auth.user_id,
+          p_assessment_id: assessmentId
+        });
+        if (error) throwPenilaianRpcError(error, "get_assessment_scores");
+        return jsonOk(data);
+      }
+
+      case "save_assessment_scores": {
+        const auth = await requireAuth(sb, token);
+        requireAnyRole(auth, ["SERVER", "GURU_MAPEL"]);
+        const assessmentId = validateEntityId(p.assessment_id, "assessment_id", true) as string;
+        const scores = validatePenilaianScoreRows(p.scores);
+        const { data, error } = await sb.rpc("rpc_save_assessment_scores", {
+          p_inst_id: auth.institution_id,
+          p_actor_user_id: auth.user_id,
+          p_actor_username: auth.username,
+          p_assessment_id: assessmentId,
+          p_scores: scores
+        });
+        if (error) throwPenilaianRpcError(error, "save_assessment_scores");
+        return jsonOk(data);
+      }
+
+      case "get_class_grades": {
+        const auth = await requireAuth(sb, token);
+        requireAnyRole(auth, PENILAIAN_READ_ROLES);
+        const academicYearId = validateEntityId(p.academic_year_id, "academic_year_id", true) as string;
+        const classId = validateEntityId(p.class_id, "class_id", true) as string;
+        const subjectId = validateEntityId(p.subject_id, "subject_id", true) as string;
+        const { data, error } = await sb.rpc("rpc_get_class_grades", {
+          p_inst_id: auth.institution_id,
+          p_actor_user_id: auth.user_id,
+          p_academic_year_id: academicYearId,
+          p_class_id: classId,
+          p_subject_id: subjectId
+        });
+        if (error) throwPenilaianRpcError(error, "get_class_grades");
+        return jsonOk(data);
+      }
+
+      case "save_grade_description": {
+        const auth = await requireAuth(sb, token);
+        requireAnyRole(auth, ["SERVER", "GURU_MAPEL"]);
+        const academicYearId = validateEntityId(p.academic_year_id, "academic_year_id", true) as string;
+        const classId = validateEntityId(p.class_id, "class_id", true) as string;
+        const subjectId = validateEntityId(p.subject_id, "subject_id", true) as string;
+        const studentId = validateEntityId(p.student_id, "student_id", true) as string;
+        const useManual = validateOptionalBoolean(p.use_manual, "use_manual", true);
+        const deskripsiManual = useManual
+          ? (validateBoundedText(p.deskripsi_manual, "Deskripsi capaian", 1000, true) as string)
+          : null;
+        const { data, error } = await sb.rpc("rpc_save_grade_description", {
+          p_inst_id: auth.institution_id,
+          p_actor_user_id: auth.user_id,
+          p_actor_username: auth.username,
+          p_academic_year_id: academicYearId,
+          p_class_id: classId,
+          p_subject_id: subjectId,
+          p_student_id: studentId,
+          p_deskripsi_manual: deskripsiManual,
+          p_use_manual: useManual
+        });
+        if (error) throwPenilaianRpcError(error, "save_grade_description");
+        return jsonOk(data);
+      }
+
+      case "lock_grades": {
+        const auth = await requireAuth(sb, token);
+        requireAnyRole(auth, ["SERVER", "GURU_MAPEL"]);
+        const academicYearId = validateEntityId(p.academic_year_id, "academic_year_id", true) as string;
+        const classId = validateEntityId(p.class_id, "class_id", true) as string;
+        const subjectId = validateEntityId(p.subject_id, "subject_id", true) as string;
+        const { data, error } = await sb.rpc("rpc_lock_grades", {
+          p_inst_id: auth.institution_id,
+          p_actor_user_id: auth.user_id,
+          p_actor_username: auth.username,
+          p_academic_year_id: academicYearId,
+          p_class_id: classId,
+          p_subject_id: subjectId
+        });
+        if (error) throwPenilaianRpcError(error, "lock_grades");
+        return jsonOk(data);
+      }
+
+      case "unlock_grades": {
+        const auth = await requireAuth(sb, token);
+        requireAnyRole(auth, ["SERVER", "WAKA_KURIKULUM"]);
+        const academicYearId = validateEntityId(p.academic_year_id, "academic_year_id", true) as string;
+        const classId = validateEntityId(p.class_id, "class_id", true) as string;
+        const subjectId = validateEntityId(p.subject_id, "subject_id", true) as string;
+        const reason = validateBoundedText(p.reason, "Alasan buka kunci", 500, true) as string;
+        if (reason.length < 5) {
+          throw new Error("Alasan buka kunci wajib diisi (minimal 5 karakter).");
+        }
+        const { data, error } = await sb.rpc("rpc_unlock_grades", {
+          p_inst_id: auth.institution_id,
+          p_actor_user_id: auth.user_id,
+          p_actor_username: auth.username,
+          p_academic_year_id: academicYearId,
+          p_class_id: classId,
+          p_subject_id: subjectId,
+          p_reason: reason
+        });
+        if (error) throwPenilaianRpcError(error, "unlock_grades");
+        return jsonOk(data);
+      }
+
+      case "get_class_lock_overview": {
+        const auth = await requireAuth(sb, token);
+        requireAnyRole(auth, PENILAIAN_OVERVIEW_ROLES);
+        const academicYearId = validateEntityId(p.academic_year_id, "academic_year_id", true) as string;
+        const classId = validateEntityId(p.class_id, "class_id", false);
+        const { data, error } = await sb.rpc("rpc_get_class_lock_overview", {
+          p_inst_id: auth.institution_id,
+          p_actor_user_id: auth.user_id,
+          p_academic_year_id: academicYearId,
+          p_class_id: classId
+        });
+        if (error) throwPenilaianRpcError(error, "get_class_lock_overview");
+        return jsonOk(Array.isArray(data) ? data : []);
+      }
+
+      case "get_locked_grades_for_rapor": {
+        const auth = await requireAuth(sb, token);
+        requireAnyRole(auth, PENILAIAN_OVERVIEW_ROLES);
+        const academicYearId = validateEntityId(p.academic_year_id, "academic_year_id", true) as string;
+        const classId = validateEntityId(p.class_id, "class_id", true) as string;
+        const studentId = validateEntityId(p.student_id, "student_id", false);
+        const { data, error } = await sb.rpc("rpc_get_locked_grades_for_rapor", {
+          p_inst_id: auth.institution_id,
+          p_actor_user_id: auth.user_id,
+          p_academic_year_id: academicYearId,
+          p_class_id: classId,
+          p_student_id: studentId
+        });
+        if (error) throwPenilaianRpcError(error, "get_locked_grades_for_rapor");
         return jsonOk(Array.isArray(data) ? data : []);
       }
 
